@@ -1,0 +1,37 @@
+  - name: scheduler_health
+    rules:
+      - alert: ComputeQueueUnavailable
+        expr: ci_queue_ok != 1 or absent(ci_queue_ok) or time() - ci_sample_seconds > 90
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "读不到调度状态，或者状态已经过时。"}
+      - alert: ComputeQueueBlocked
+        expr: ci_oldest_idle_seconds > 300 or ci_jobs_held > 0 or (ci_jobs_idle > 0 and ci_slots == 0)
+        for: 90s
+        labels: {severity: warning}
+        annotations: {summary: "作业等得太久、被挂起，或没有执行端。先查作业原因。"}
+      - alert: ComputeGuestSpaceLow
+        expr: ci_guest_free_bytes < @@GUEST_FREE_MIN_BYTES@@
+        for: 30m
+        labels: {severity: critical}
+        annotations: {summary: "虚拟机可用空间低于 {{ humanize1024 @@GUEST_FREE_MIN_BYTES@@ }}B 已满 30 分钟。暂停接单，查磁盘用量。"}
+      - alert: ComputeGuestDiskNearlyFull
+        expr: ci_guest_free_bytes < @@GUEST_FREE_URGENT_BYTES@@
+        for: 30s
+        labels: {severity: critical}
+        annotations: {summary: "虚拟机可用空间低于 {{ humanize1024 @@GUEST_FREE_URGENT_BYTES@@ }}B 已满 30 秒。暂停接单，立即腾出空间。"}
+      - alert: ComputeJobSpoolTooLarge
+        expr: ci_spool_bytes > 268435456
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "作业暂存超过 256 MiB 已满 60 秒。暂停接单，查作业传输是否卡住。"}
+      - alert: ComputeSchedulerLogsTooLarge
+        expr: ci_logs_bytes > 100663296
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "调度日志超过 96 MiB 已满 60 秒。查日志是否按时轮转，有没有反复报错。"}
+      - alert: ComputeStorageProbeFailed
+        expr: ci_storage_probe_ok != 1 or absent(ci_storage_probe_ok)
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "读不到调度的磁盘用量。"}

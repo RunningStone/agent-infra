@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""agent-infra：从内置或 --site-dir 指定的站点离线渲染、安装、查看、升级和退回。"""
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 9):
+    sys.exit("需要 Python 3.9 或更新的版本")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from integration.commands import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

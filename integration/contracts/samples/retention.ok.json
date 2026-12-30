@@ -1,0 +1,26 @@
+{
+ "version": 1,
+ "project": "example-project",
+ "job_id": "example-001",
+ "node": "node-a",
+ "root": "/example/managed/example-001",
+ "items": [
+  {
+   "path": "reference/golden.json",
+   "policy": "protect"
+  },
+  {
+   "path": "scratch/cache",
+   "policy": "disposable"
+  },
+  {
+   "path": "exports/rebuildable.zip",
+   "policy": "on_pressure"
+  },
+  {
+   "path": "logs/run.log",
+   "policy": "after_days",
+   "days": 3
+  }
+ ]
+}

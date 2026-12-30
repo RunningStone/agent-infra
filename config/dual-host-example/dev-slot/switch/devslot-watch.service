@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent Infra development slot queue watcher
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IBS %h/devslot-runtime/devslot/switch/watch.py run
+Restart=on-failure

@@ -1,0 +1,110 @@
+# HTCondor：调度中心、提交端和一个执行端。
+x-defaults: &defaults
+  platform: ${PLATFORM:?}
+  profiles: [scheduler]
+  pull_policy: missing
+  restart: unless-stopped
+  stop_grace_period: 25s
+  pids_limit: 160
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: local, options: {compress: "true", max-file: "3", max-size: 5m}}
+  tmpfs: ["/tmp:size=32m,mode=1777"]
+
+x-condor-env: &condor-env
+  CONDOR_HOST: cm
+  USE_POOL_PASSWORD: "yes"
+  NUM_CPUS: "1"
+  MEMORY: "384"
+  RESERVED_DISK: "16"
+
+x-pool-key: &pool-key
+  type: volume
+  source: pool
+  target: /etc/condor/passwords-orig.d
+  read_only: true
+  volume: {nocopy: true}
+
+services:
+  cm:
+    <<: *defaults
+    image: ${CM_IMAGE:?}
+    hostname: cm
+    environment: *condor-env
+    cpus: ${CM_CPUS:?}
+    mem_limit: ${CM_MEM:?}
+    memswap_limit: ${CM_MEM:?}
+    networks: {pool: {}}
+    volumes:
+      - {type: bind, source: "${FILE_SCHEDULER_CM_CONF:?}", target: /root/config/99-compute.conf, read_only: true, bind: {create_host_path: false}}
+      - *pool-key
+      - {type: volume, source: cm-state, target: /var/lib/condor}
+      - {type: volume, source: cm-logs, target: /var/log/condor}
+    healthcheck:
+      test: [CMD-SHELL, "condor_status -collector -af Name | grep -q ."]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  submit:
+    <<: *defaults
+    image: ${SUBMIT_IMAGE:?}
+    hostname: submit
+    environment: *condor-env
+    cpus: ${SUBMIT_CPUS:?}
+    mem_limit: ${SUBMIT_MEM:?}
+    memswap_limit: ${SUBMIT_MEM:?}
+    networks: {pool: {}}
+    depends_on: {cm: {condition: service_healthy}}
+    volumes:
+      - {type: bind, source: "${FILE_SCHEDULER_SUBMIT_CONF:?}", target: /root/config/99-compute.conf, read_only: true, bind: {create_host_path: false}}
+      - *pool-key
+      - {type: volume, source: submit-state, target: /var/lib/condor}
+      - {type: volume, source: jobs, target: /home/submituser}
+      - {type: volume, source: metrics, target: /metrics}
+      - {type: bind, source: "${FILE_SCHEDULER_COLLECT_PY:?}", target: /collect.py, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: submit-logs, target: /var/log/condor}
+    healthcheck:
+      test: [CMD-SHELL, "python3 -IB /collect.py"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  execute:
+    <<: *defaults
+    image: ${EXECUTE_IMAGE:?}
+    hostname: execute
+    environment:
+      <<: *condor-env
+      NUM_CPUS: "${JOB_CPUS:?}"
+      MEMORY: "${JOB_MEMORY_MIB:?}"
+    cpus: ${EXECUTE_CPUS:?}
+    mem_limit: ${EXECUTE_MEM:?}
+    memswap_limit: ${EXECUTE_MEM:?}
+    networks: {pool: {}}
+    depends_on: {cm: {condition: service_healthy}}
+    volumes:
+      - {type: bind, source: "${FILE_SCHEDULER_EXECUTE_CONF:?}", target: /root/config/99-compute.conf, read_only: true, bind: {create_host_path: false}}
+      - *pool-key
+      - {type: volume, source: execute-state, target: /var/lib/condor}
+    healthcheck:
+      # 健康的意思是：调度池里看得到这个执行端。只有进程活着不算。
+      test: [CMD-SHELL, "condor_status -startd -af Machine | grep -q ^execute"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+
+networks:
+  pool: {internal: true}
+
+volumes:
+  pool: {}
+  cm-state: {}
+  cm-logs: {}
+  submit-state: {}
+  submit-logs: {}
+  jobs: {}
+  metrics: {}
+  execute-state: {}

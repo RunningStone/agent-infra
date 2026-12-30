@@ -1,0 +1,21 @@
+{
+ "seat_name": "devslot-mac",
+ "owner": "DevSlot",
+ "launchd_namespace": "agent-infra",
+ "runner": "local.agent-infra.local-runner",
+ "runner_name": "node-a",
+ "cpus": 4,
+ "memory_mib": 6144,
+ "count_idle": false,
+ "idle_minutes": 30,
+ "protected_percent": 80,
+ "hold_seconds": 300,
+ "slot": "node-a",
+ "platform": "http://127.0.0.1:18090",
+ "remote": "@@NODE_B_SSH@@",
+ "nodeb": "@@NODE_B_SSH@@",
+ "copy_to": "/usr/bin/python3 -IBS devslot-runtime/devslot/switch/watch.py take",
+ "copy_seconds": 300,
+ "jobs": "@@NODE_A_HOME@@/.agent-infra-resident/resident-example-v1/jobs/code/mac",
+ "base": "@@NODE_A_HOME@@/.agent-infra-resident/resident-example-v1"
+}

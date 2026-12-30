@@ -1,0 +1,146 @@
+{
+ "schema": "agent-infra.phase-steps/1",
+ "steps": [
+  {
+   "id": "item05-budget",
+   "host": "nodeb",
+   "order": 40,
+   "hand_over": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/eval-long/code/trial_budget.py",
+    "lift"
+   ],
+   "back": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/eval-long/code/trial_budget.py",
+    "restore"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/eval-long/code/trial_budget.py",
+    "lifted"
+   ]
+  },
+  {
+   "id": "item03-mac-seat",
+   "host": "mac",
+   "order": 50,
+   "hand_over": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/dev-slot-local/code/mac_seat.py",
+    "on"
+   ],
+   "back": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/dev-slot-local/code/mac_seat.py",
+    "off"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/dev-slot-local/code/mac_seat.py",
+    "ready"
+   ]
+  },
+  {
+   "id": "item03-seat-lane",
+   "host": "mac",
+   "order": 55,
+   "hand_over": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2/lf_seat_ctl.py",
+    "lane",
+    "SEAT",
+    "--go",
+    "phase"
+   ],
+   "back": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2/lf_seat_ctl.py",
+    "back",
+    "--go",
+    "phase"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2/lf_seat_ctl.py",
+    "status"
+   ]
+  },
+  {
+   "id": "item04-watch",
+   "host": "nodeb",
+   "order": 60,
+   "hand_over": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/devslot-runtime/devslot/switch/devslot.py",
+    "watcher",
+    "on"
+   ],
+   "back": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/devslot-runtime/devslot/switch/devslot.py",
+    "watcher",
+    "off"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/devslot-runtime/devslot/switch/devslot.py",
+    "watcher",
+    "state"
+   ]
+  }
+ ],
+ "tell": [
+  "/usr/bin/python3",
+  "-IBS",
+  "@@MAC_HOME@@/.agent-infra-resident/resident-example-v1/dev-slot-local/code/mac_seat.py",
+  "tell"
+ ],
+ "running": [
+  {
+   "unit": "local.@@ACCOUNT@@.agent-infra.supervisor",
+   "host": "mac",
+   "always": true,
+   "places": [
+    "supervisor",
+    "dev-slot-home",
+    "dev-seat-mac"
+   ]
+  },
+  {
+   "unit": "dev-site.service",
+   "host": "nodeb",
+   "always": true,
+   "places": [
+    "lf-site",
+    "dev-site-authority",
+    "dev-slot-client",
+    "dev-seat",
+    "dev-seat-authority"
+   ]
+  },
+  {
+   "unit": "devslot-watch.service",
+   "host": "nodeb",
+   "always": false,
+   "places": [
+    "dev-slot-switch"
+   ]
+  }
+ ],
+ "dev_slot_key_prefixes": [
+  "ALPHA#"
+ ]
+}

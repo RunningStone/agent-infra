@@ -1,0 +1,6 @@
+{
+ "schema": "agentinfra.lf-site-profiles/1",
+ "nodeb": {
+  "limits": {"cpus": 4, "memory_mib": 16384, "disk_mib": 30720, "gpus": 0, "wall_s": 18000}
+ }
+}

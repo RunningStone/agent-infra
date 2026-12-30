@@ -1,0 +1,24 @@
+# 只管监控自己。装了别的模块，rules.<模块>.yml 会接在后面。
+groups:
+  - name: monitoring_health
+    rules:
+      - alert: ComputeScrapeMissing
+        expr: up == 0
+        for: 90s
+        labels: {severity: warning}
+        annotations: {summary: "有一个监控目标抓不到数据。"}
+      - alert: ComputeMaintenanceFailed
+        expr: increase(prometheus_tsdb_compactions_failed_total[10m]) > 0 or increase(prometheus_rule_evaluation_failures_total[10m]) > 0 or increase(prometheus_notifications_errors_total[10m]) > 0 or prometheus_config_last_reload_successful == 0 or alertmanager_config_last_reload_successful == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "监控自己出了问题：压缩、规则、送达或加载配置失败。"}
+      - alert: ComputeAlertDeliveryFailed
+        expr: increase(alertmanager_notifications_failed_total[10m]) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "告警送不到接收方。先查接收方的地址和口令文件。"}
+      - alert: ComputeMonitoringSpace
+        expr: prometheus_tsdb_storage_blocks_bytes > 201326592 or prometheus_tsdb_wal_storage_size_bytes > 134217728
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "监控数据超过预定大小。加新任务前先查剩余空间。"}

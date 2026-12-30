@@ -1,0 +1,21 @@
+{
+ "docker": "/usr/local/bin/docker",
+ "socket": "~/.colima/default/docker.sock",
+ "state": "~/Library/Application Support/@@COMPUTE@@/jobs-local",
+ "account": "~/Library/Application Support/@@COMPUTE@@/state/nodes/node-a/node-allocation.json",
+ "prefix": "ai-job-",
+ "environments": {"mac-linux-python3": "sha256:f21c0d5a44c56805654c15abccc1b2fd576c8d93aca0a3f74b4aba2dc92510e2"},
+ "limits": {"cpus": 1, "memory_mib": 1024, "disk_mib": 4096, "minutes": 240},
+ "return_each_bytes": 268435456,
+ "return_bytes": 1073741824,
+ "inputs_bytes": 2147483648,
+ "overhead_seconds": 120,
+ "protected_percent": 80,
+ "disk_floor_gib": 50,
+ "switch": "~/.agent-infra-resident/resident-example-v1/phase.json",
+ "seat_program": "~/.agent-infra-resident/resident-example-v1/dev-slot-local/code/mac_seat.py",
+ "receipts": "~/.agent-infra-resident/resident-example-v1/receipts/code/usage_receipt.py",
+ "way_looks": 3,
+ "way_seconds": 90,
+ "quiet_local": [["12:30", "12:50"], ["13:30", "13:50"]]
+}

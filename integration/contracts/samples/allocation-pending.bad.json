@@ -1,0 +1,37 @@
+[
+ {
+  "expect": "memory_mib 没有填",
+  "replace": [
+   "\"memory_mib\": 128",
+   "\"memory_mib\": null"
+  ]
+ },
+ {
+  "expect": "logical_cpus 应该是正数",
+  "replace": [
+   "\"logical_cpus\": 1",
+   "\"logical_cpus\": 0"
+  ]
+ },
+ {
+  "expect": "缺 native_job_id",
+  "replace": [
+   "\"native_job_id\": null",
+   "\"native_job\": null"
+  ]
+ },
+ {
+  "expect": "缺 site",
+  "replace": [
+   "\"site\": \"node-a\"",
+   "\"site\": \"\""
+  ]
+ },
+ {
+  "expect": "未知状态 released，按仍占着资源算",
+  "replace": [
+   "\"state\": \"registered_pending_allocation\"",
+   "\"state\": \"released\""
+  ]
+ }
+]

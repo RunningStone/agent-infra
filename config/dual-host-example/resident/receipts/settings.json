@@ -1,0 +1,7 @@
+{
+ "resident": "~/.agent-infra-resident/resident-example-v1/supervisor",
+ "alertmanager": "agent-infra-dual-example-alertmanager-1",
+ "combine_seconds": 180,
+ "overdue_seconds": 1200,
+ "alert_overdue_seconds": 300
+}

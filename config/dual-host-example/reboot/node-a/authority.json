@@ -1,0 +1,7 @@
+{
+ "schema": "agent-infra.reboot-authority/1",
+ "order": "@@REBOOT_ORDER@@",
+ "max_attempts_per_boot": 2,
+ "guest_max_restarts_per_24h": 2,
+ "not_after": "2027-12-31T00:00:00Z"
+}

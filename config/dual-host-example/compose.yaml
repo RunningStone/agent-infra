@@ -1,0 +1,47 @@
+# 双机参考站点与通用单机模块的差异：
+# 已有的网络和数据卷（含 web-auth 与 admin 凭据卷）均标为 external，且不定义 init-* 服务，
+# 确保升级或切换安装源时永不覆盖既有凭据与持久卷。
+services:
+  akmatori-agent:
+    networks: {model-net: {}}
+
+  proxy:
+    networks: {entry: {}}
+    ports:
+      - {host_ip: 127.0.0.1, published: "${OPS_PORT:?}", target: 8080, protocol: tcp, mode: host}
+      - {host_ip: 127.0.0.1, published: "${AKMATORI_PORT:?}", target: 8081, protocol: tcp, mode: host}
+
+networks:
+  pool: {external: true, name: agent-infra-dual-example_pool}
+  edge: {external: true, name: agent-infra-dual-example_edge}
+  telemetry: {external: true, name: agent-infra-dual-example_telemetry}
+  database: {external: true, name: agent-infra-dual-example_database}
+  agent: {external: true, name: agent-infra-dual-example_agent}
+  gateway: {external: true, name: agent-infra-dual-example_gateway}
+  web: {external: true, name: agent-infra-dual-example_web}
+  alert-intake: {external: true, name: agent-infra-dual-example_alert-intake}
+  prom-query: {external: true, name: agent-infra-dual-example_prom-query}
+  model-net: {external: true, name: agent-infra-dual-example_model-net}
+  entry:
+    ipam:
+      config:
+        - subnet: "${ENTRY_SUBNET:-192.0.2.128/28}"
+
+volumes:
+  pool: {external: true, name: agent-infra-dual-example_pool}
+  production-auth-keys: {external: true, name: agent-infra-dual-example_auth-keys}
+  cm-state: {external: true, name: agent-infra-dual-example_cm-state}
+  cm-logs: {external: true, name: agent-infra-dual-example_cm-logs}
+  submit-state: {external: true, name: agent-infra-dual-example_submit-state}
+  submit-logs: {external: true, name: agent-infra-dual-example_submit-logs}
+  jobs: {external: true, name: agent-infra-dual-example_jobs}
+  metrics: {external: true, name: agent-infra-dual-example_metrics}
+  prom-data: {external: true, name: agent-infra-dual-example_prom-data}
+  alert-data: {external: true, name: agent-infra-dual-example_alert-data}
+  grafana-data: {external: true, name: agent-infra-dual-example_grafana-data}
+  grafana-key: {external: true, name: agent-infra-dual-example_grafana-key}
+  pg-data: {external: true, name: agent-infra-dual-example_pg-data}
+  dbkey: {external: true, name: agent-infra-dual-example_dbkey}
+  admin: {external: true, name: agent-infra-dual-example_admin}
+  ak-data: {external: true, name: agent-infra-dual-example_ak-data}
+  web-auth: {external: true, name: agent-infra-dual-example_web-auth}

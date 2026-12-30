@@ -1,0 +1,63 @@
+[
+ {
+  "service": "alertmanager",
+  "networks": [
+   "alert-intake"
+  ],
+  "reason": "告警网在接管前由外部配置接入，用于演示差异登记核对",
+  "unit": "单元 09",
+  "how": "由仓库重建该容器，网络已写入定义"
+ },
+ {
+  "service": "akmatori-api",
+  "networks": [
+   "alert-intake"
+  ],
+  "reason": "告警网在接管前由外部配置接入，用于演示差异登记核对",
+  "unit": "单元 11",
+  "how": "由仓库重建该容器，网络已写入定义"
+ },
+ {
+  "service": "mcp-gateway",
+  "networks": [
+   "prom-query"
+  ],
+  "reason": "只读查询网在接管前由外部配置接入，用于演示差异登记核对",
+  "unit": "单元 11",
+  "how": "由仓库重建该容器，网络已写入定义"
+ },
+ {
+  "service": "akmatori-agent",
+  "networks": [
+   "model-net"
+  ],
+  "reason": "模型网在接管前由外部配置接入，用于演示差异登记核对",
+  "unit": "单元 11",
+  "how": "由仓库重建该容器，网络已写入定义"
+ },
+ {
+  "service": "submit-production",
+  "file": "/root/config/99-compute.conf",
+  "repository": "sha256:1bdde05ca95544da8a8fd2cbb957cca69a8f5c54bd12f2e3b2cf67b6d75e4f9f",
+  "live": "sha256:2128885f540ca7cdcc2b0779773bf2da77ef7a6be566667e6ee90b847832d0c7",
+  "reason": "仓库多一行 SHADOW_LAZY_QUEUE_UPDATE = False，既有容器将该设置写在本地覆盖中，生效值一致",
+  "unit": "单元 12",
+  "how": "重建提交端，改用仓库挂载配置"
+ },
+ {
+  "service": "submit-production",
+  "inside": "/etc/condor/condor_config.local",
+  "settings": {
+   "MAX_JOBS_RUNNING": "3",
+   "SHADOW_LAZY_QUEUE_UPDATE": "False",
+   "SYSTEM_PERIODIC_HOLD": null,
+   "PROTECTED_JOB_ATTRS": "$(PROTECTED_JOB_ATTRS) AIShortGrant",
+   "JOB_TRANSFORM_NAMES": "$(JOB_TRANSFORM_NAMES) ResetAIShortGrant",
+   "JOB_TRANSFORM_RESETAISHORTGRANT": "SET AIShortGrant \"\""
+  },
+  "loses": "核准的短作业各自的时限，以及长作业断线重连后的回传修复",
+  "reason": "运行期覆盖直接写在容器内本地配置中；SYSTEM_PERIODIC_HOLD 随切换变化，仅核对名称",
+  "unit": "单元 12",
+  "how": "将仍需保留的设置收编入 submit.conf 后再重建提交端"
+ }
+]

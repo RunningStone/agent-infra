@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.@@ACCOUNT@@.agent-infra.supervisor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-IBS</string>
+    <string>@@PLACE_SUPERVISOR@@/supervisor.py</string>
+  </array>
+</dict>
+</plist>

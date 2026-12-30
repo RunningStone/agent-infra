@@ -1,0 +1,5 @@
+{
+  "schema": "agent-infra.bookings/1",
+  "peer_clearance": "e20001",
+  "io_ceiling_pct": 80
+}

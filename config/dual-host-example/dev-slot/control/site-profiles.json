@@ -1,0 +1,18 @@
+{
+ "schema": "agentinfra.lf-site-profiles/1",
+ "mac": {
+  "A": {
+   "limits": {"cpus": 3, "memory_mib": 6144, "disk_mib": 30720, "gpus": 0, "wall_s": 5400},
+   "kinds": ["model_session", "code_edit", "light_test"],
+   "mode": "sampled_no_hard_limit"
+  },
+  "B": {
+   "limits": {"cpus": 1, "memory_mib": 2048, "disk_mib": 4096, "gpus": 0, "wall_s": 2700},
+   "kinds": ["heavy_build", "heavy_test"],
+   "mode": "colima_hard_limit"
+  }
+ },
+ "nodeb": {
+  "limits": {"cpus": 4, "memory_mib": 16384, "disk_mib": 30720, "gpus": 0, "wall_s": 18000}
+ }
+}

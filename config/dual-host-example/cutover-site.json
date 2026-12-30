@@ -1,0 +1,40 @@
+{
+ "schema": "agent-infra.cutover-site/1",
+ "runner_unit": "remote-runner.service",
+ "protected_services": [
+  "runner.service"
+ ],
+ "runner_label": "local.agent-infra.mac-runner",
+ "containers": {
+  "platform": "team-alpha-platform-1",
+  "database": "team-alpha-db-1"
+ },
+ "admission_dir": "work/commitments",
+ "admission_tool": "admission.py",
+ "admission_units": [
+  "example-admission*"
+ ],
+ "placement": "dev-slot/site/nodeb_place.py",
+ "machine": "node-b-host",
+ "identity": "ep-node-b@compute.internal",
+ "attribute_prefix": "AGENTINFRA",
+ "stages": "agent-infra/work/long/stages",
+ "remote_docker": "agent-infra/tools/docker-rootless/bin/docker",
+ "ep_native": "/opt/agentinfra/ep-native.py",
+ "ep_config": "/etc/agentinfra/ep.conf",
+ "evidence": {
+  "transfer": {
+   "run": "transfer-example-01",
+   "window_utc": [
+    1798556700,
+    1798557060
+   ],
+   "count": 9,
+   "bytes": 203438685
+  },
+  "short_sha256": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "rollback_sha256": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "gate_path": "gate.json",
+  "rollback_batch": "example-rollback-01"
+ }
+}

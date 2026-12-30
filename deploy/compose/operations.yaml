@@ -1,0 +1,146 @@
+# Akmatori 四件和它的 PostgreSQL。
+x-defaults: &defaults
+  platform: ${PLATFORM:?}
+  profiles: [operations]
+  pull_policy: missing
+  restart: unless-stopped
+  stop_grace_period: 25s
+  pids_limit: 160
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: local, options: {compress: "true", max-file: "3", max-size: 5m}}
+
+x-dbkey: &dbkey
+  type: volume
+  source: dbkey
+  target: /dbkey
+  read_only: true
+  volume: {nocopy: true}
+
+services:
+  postgres:
+    <<: *defaults
+    image: ${POSTGRES_IMAGE:?}
+    command: [postgres, -c, shared_buffers=64MB, -c, max_connections=40, -c, work_mem=2MB, -c, max_wal_size=256MB, -c, min_wal_size=64MB]
+    environment: {POSTGRES_DB: akmatori, POSTGRES_USER: akmatori, POSTGRES_PASSWORD_FILE: /dbkey/password}
+    cpus: ${POSTGRES_CPUS:?}
+    mem_limit: ${POSTGRES_MEM:?}
+    memswap_limit: ${POSTGRES_MEM:?}
+    networks: {database: {}}
+    volumes:
+      - {type: volume, source: pg-data, target: /var/lib/postgresql/data}
+      - *dbkey
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U akmatori -d akmatori"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  akmatori-api:
+    <<: *defaults
+    image: ${AKMATORI_API_IMAGE:?}
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - 'test -w /akmatori || exit 1; mkdir -p /akmatori/incidents /akmatori/context /akmatori/skills /akmatori/runbooks /akmatori/memory /akmatori/extensions /akmatori/repos /akmatori/secrets; chmod 700 /akmatori/secrets; test -s /secret/password && test -s /dbkey/password || exit 1; if [ -s /secret/username ]; then export ADMIN_USERNAME="$$(cat /secret/username)"; fi; export ADMIN_PASSWORD="$$(cat /secret/password)"; exec /usr/local/bin/api-entrypoint.sh ./akmatori'
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 256MiB, POSTGRES_DB: akmatori, POSTGRES_HOST: postgres, POSTGRES_USER: akmatori, POSTGRES_PASSWORD_FILE: /dbkey/password}
+    cpus: ${AKMATORI_API_CPUS:?}
+    mem_limit: ${AKMATORI_API_MEM:?}
+    memswap_limit: ${AKMATORI_API_MEM:?}
+    networks:
+      agent: {}
+      database: {}
+      web: {}
+      # Alertmanager 按这个别名送告警。少了它，告警送不到，而两边都显示健康。
+      alert-intake: {aliases: [akmatori-private-alert-ingress]}
+    depends_on: {postgres: {condition: service_healthy}}
+    volumes:
+      - {type: volume, source: ak-data, target: /akmatori}
+      - *dbkey
+      - {type: volume, source: admin, target: /secret, read_only: true, volume: {nocopy: true}}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:3000/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  mcp-gateway:
+    <<: *defaults
+    image: ${MCP_GATEWAY_IMAGE:?}
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 160MiB, PORT: "8080", POSTGRES_DB: akmatori, POSTGRES_HOST: postgres, POSTGRES_USER: akmatori, POSTGRES_PASSWORD_FILE: /dbkey/password}
+    cpus: ${MCP_GATEWAY_CPUS:?}
+    mem_limit: ${MCP_GATEWAY_MEM:?}
+    memswap_limit: ${MCP_GATEWAY_MEM:?}
+    networks: {database: {}, gateway: {}, prom-query: {}}
+    depends_on: {postgres: {condition: service_healthy}, akmatori-api: {condition: service_healthy}}
+    volumes:
+      - *dbkey
+      - {type: volume, source: ak-data, target: /akmatori/secrets, read_only: true, volume: {nocopy: true, subpath: secrets}}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  akmatori-agent:
+    <<: *defaults
+    image: ${AKMATORI_AGENT_IMAGE:?}
+    environment:
+      AKMATORI_CODEMODE: "0"
+      AKMATORI_OPENROUTER_ATTRIBUTION: "0"
+      API_WS_URL: ws://akmatori-api:3000/ws/agent
+      GIT_OPTIONAL_LOCKS: "0"
+      MCP_GATEWAY_URL: http://mcp-gateway:8080
+      NODE_OPTIONS: --max-old-space-size=300
+      SKILLS_DIR: /akmatori/skills
+      WORKSPACE_DIR: /workspaces
+    cpus: ${AKMATORI_AGENT_CPUS:?}
+    mem_limit: ${AKMATORI_AGENT_MEM:?}
+    memswap_limit: ${AKMATORI_AGENT_MEM:?}
+    networks: {agent: {}, gateway: {}}
+    depends_on: {akmatori-api: {condition: service_healthy}, mcp-gateway: {condition: service_healthy}}
+    tmpfs:
+      - "/workspaces:size=32m,uid=1001,gid=1001,mode=0700"
+      - "/tmp:size=32m,mode=1777"
+      - "/home/agent/.pi:size=16m,uid=1001,gid=1001,mode=0700"
+    volumes:
+      - {type: volume, source: ak-data, target: /akmatori/context, read_only: true, volume: {nocopy: true, subpath: context}}
+      - {type: volume, source: ak-data, target: /akmatori/skills, read_only: true, volume: {nocopy: true, subpath: skills}}
+      - {type: volume, source: ak-data, target: /akmatori/runbooks, read_only: true, volume: {nocopy: true, subpath: runbooks}}
+      - {type: volume, source: ak-data, target: /akmatori/memory, read_only: true, volume: {nocopy: true, subpath: memory}}
+      - {type: volume, source: ak-data, target: /akmatori/repos, read_only: true, volume: {nocopy: true, subpath: repos}}
+    healthcheck:
+      test: [CMD-SHELL, "pgrep node >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  frontend:
+    <<: *defaults
+    image: ${FRONTEND_IMAGE:?}
+    cpus: ${FRONTEND_CPUS:?}
+    mem_limit: ${FRONTEND_MEM:?}
+    memswap_limit: ${FRONTEND_MEM:?}
+    networks: {web: {}}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:80/"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  database: {internal: true}
+  agent: {internal: true}
+  gateway: {internal: true}
+  web: {internal: true}
+  prom-query: {internal: true}
+  alert-intake: {internal: true}
+
+volumes:
+  pg-data: {}
+  dbkey: {}
+  admin: {}
+  ak-data: {}

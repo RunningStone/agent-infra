@@ -1,0 +1,18 @@
+# 告警送给 Akmatori，本机页面也能看到。
+route:
+  receiver: akmatori
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 2m
+  repeat_interval: 6h
+receivers:
+  - name: akmatori
+    webhook_configs:
+      - url: "http://akmatori-private-alert-ingress:3000/webhook/alert/@@AKMATORI_ALERT_SOURCE@@"
+        send_resolved: true
+        http_config:
+          follow_redirects: false
+          authorization:
+            type: Bearer
+            # 口令由安装者写进数据卷，不经过仓库和部署目录
+            credentials_file: /alertmanager/akmatori.bearer

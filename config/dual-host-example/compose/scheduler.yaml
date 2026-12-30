@@ -1,0 +1,80 @@
+# 双机模式的调度中心与提交端定义，代替通用单机 scheduler 模块。
+# 执行端不在此处启动，由双节点监督器与站点服务管理。
+x-defaults: &defaults
+  platform: ${PLATFORM:?}
+  profiles: [scheduler]
+  pull_policy: missing
+  restart: unless-stopped
+  stop_grace_period: 25s
+  pids_limit: 160
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: local, options: {compress: "true", max-file: "3", max-size: 5m}}
+  tmpfs: ["/tmp:size=32m,mode=1777"]
+  environment: {CONDOR_HOST: cm, USE_POOL_PASSWORD: "yes", NUM_CPUS: "1", MEMORY: "384", RESERVED_DISK: "16"}
+
+x-pool-key: &pool-key
+  type: volume
+  source: pool
+  target: /etc/condor/passwords-orig.d
+  read_only: true
+  volume: {nocopy: true}
+
+services:
+  cm-production:
+    <<: *defaults
+    image: ${CM_IMAGE:?}
+    hostname: cm
+    cpus: ${CM_CPUS:?}
+    mem_limit: ${CM_MEM:?}
+    memswap_limit: ${CM_MEM:?}
+    networks: {pool: {aliases: [cm]}}
+    volumes:
+      - {type: bind, source: "${FILE_SCHEDULER_CM_CONF:?}", target: /root/config/99-compute.conf, read_only: true, bind: {create_host_path: false}}
+      - *pool-key
+      - {type: volume, source: cm-state, target: /var/lib/condor}
+      - {type: volume, source: cm-logs, target: /var/log/condor}
+      - {type: volume, source: production-auth-keys, target: /run/agent-infra-prod-signing, read_only: true, volume: {nocopy: true}}
+      - {type: bind, source: "${FILE_SCHEDULER_VERIFY_SIGNING_PY:?}", target: /opt/agent-infra/verify-signing.py, read_only: true, bind: {create_host_path: false}}
+    healthcheck:
+      test: [CMD-SHELL, "condor_status -collector -af Name | grep -q ."]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  submit-production:
+    <<: *defaults
+    image: ${SUBMIT_IMAGE:?}
+    hostname: submit
+    cpus: ${SUBMIT_CPUS:?}
+    mem_limit: ${SUBMIT_MEM:?}
+    memswap_limit: ${SUBMIT_MEM:?}
+    networks: {pool: {aliases: [submit]}}
+    volumes:
+      - {type: bind, source: "${FILE_SCHEDULER_SUBMIT_CONF:?}", target: /root/config/99-compute.conf, read_only: true, bind: {create_host_path: false}}
+      - *pool-key
+      - {type: volume, source: submit-state, target: /var/lib/condor}
+      - {type: volume, source: jobs, target: /home/submituser}
+      - {type: volume, source: metrics, target: /metrics}
+      - {type: bind, source: "${FILE_SCHEDULER_COLLECT_PY:?}", target: /collect.py, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: submit-logs, target: /var/log/condor}
+      - {type: bind, source: "${GATE_DIR:?}", target: /run/agent-infra-admission, read_only: true, bind: {create_host_path: false}}
+    healthcheck:
+      test: [CMD-SHELL, "python3 -IB /collect.py"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  pool: {internal: true}
+
+volumes:
+  pool: {}
+  production-auth-keys: {}
+  cm-state: {}
+  cm-logs: {}
+  submit-state: {}
+  submit-logs: {}
+  jobs: {}
+  metrics: {}

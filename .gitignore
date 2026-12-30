@@ -1,0 +1,28 @@
+# 密钥、现场身份和运行数据一律不进仓库
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*token*
+!*token*.md
+secrets/
+state/
+journal/
+logs/
+*.log
+# 本机私有配置只留模板
+config/**/local.*
+!config/**/local.*.example
+# LaunchAgent 的名字本来就以 local. 开头，内容已换成占位名
+!config/**/local.@@ACCOUNT@@.*.plist
+# Python 与构建产物
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.egg-info/
+.DS_Store

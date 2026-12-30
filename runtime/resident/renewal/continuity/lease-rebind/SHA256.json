@@ -1,0 +1,6 @@
+{
+  "mac-broker-lease.py": "@@PIN_MAC_BROKER_LEASE@@",
+  "native-admission.py": "@@PIN_NATIVE_ADMISSION@@",
+  "nodeb-broker-lease.py": "@@PIN_NODEB_BROKER_LEASE@@",
+  "supervisor-lease.py": "@@PIN_SUPERVISOR_LEASE@@"
+}

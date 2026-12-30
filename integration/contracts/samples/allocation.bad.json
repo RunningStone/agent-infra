@@ -1,0 +1,156 @@
+[
+ {
+  "expect": "remaining 应该是",
+  "replace": [
+   "\"remaining\": [1100, 1462],\n \"resident\"",
+   "\"remaining\": [1200, 1462],\n \"resident\""
+  ]
+ },
+ {
+  "expect": "合计",
+  "replace": [
+   "\"other_and_protected\": [3700, 9856]",
+   "\"other_and_protected\": [3600, 9856]"
+  ]
+ },
+ {
+  "expect": "比机器有的多",
+  "replace": [
+   "\"capacity\": [8000, 15958]",
+   "\"capacity\": [6000, 15958]"
+  ]
+ },
+ {
+  "expect": "没有测到。不能当成 0",
+  "replace": [
+   "\"capacity\": [8000, 15958]",
+   "\"capacity\": null"
+  ]
+ },
+ {
+  "expect": "没有测到。不能当成 0",
+  "replace": [
+   "\"resident\": [3200, 4640]",
+   "\"resident\": [3200, null]"
+  ]
+ },
+ {
+  "expect": "非负整数",
+  "replace": [
+   "\"resident\": [3200, 4640]",
+   "\"resident\": [3.2, 4640]"
+  ]
+ },
+ {
+  "expect": "同一份回执，重复扣了",
+  "replace": [
+   "2222222222222222222222222222222222222222222222222222222222222222",
+   "1111111111111111111111111111111111111111111111111111111111111111"
+  ]
+ },
+ {
+  "expect": "重复的字段 example-mysql",
+  "replace": [
+   "\"example-platform\"",
+   "\"example-mysql\""
+  ]
+ },
+ {
+  "expect": "等于重复扣",
+  "replace": [
+   "\"delta\": [0, 0],\n    \"end\": 1767312000",
+   "\"delta\": [400, 512],\n    \"end\": 1767312000"
+  ]
+ },
+ {
+  "expect": "又作为承诺扣了一次",
+  "replace": [
+   "\"native-one-worker\": {",
+   "\"akmatori\": {"
+  ]
+ },
+ {
+  "expect": "没有接上",
+  "replace": [
+   "\"start\": 1767312000,\n    \"tokens\"",
+   "\"start\": 1767315600,\n    \"tokens\""
+  ]
+ },
+ {
+  "expect": "包含在哪一代",
+  "replace": [
+   "\"included_in\": \"example-generation-v1\"",
+   "\"included_in\": \"another\""
+  ]
+ },
+ {
+  "expect": "schema 不认识",
+  "replace": [
+   "agent-infra-node-allocation/v1",
+   "agent-infra-node-allocation/v9"
+  ]
+ },
+ {
+  "expect": "共用一份批准，却没有自己的回执",
+  "replace": [
+   "\"sha256\": \"4444444444444444444444444444444444444444444444444444444444444444\"",
+   "\"note\": \"没有单独的回执\""
+  ]
+ },
+ {
+  "expect": "limit 没有测到。不能当成 0",
+  "replace": [
+   "\"instance\": \"example-instance-proxy-2\",\n       \"limit\": [100, 128]",
+   "\"instance\": \"example-instance-proxy-2\",\n       \"limit\": null"
+  ]
+ },
+ {
+  "expect": "没有配置就写 null",
+  "replace": [
+   "\"volume_quota_bytes\": 10000000000",
+   "\"volume_quota_bytes\": \"unlimited\""
+  ]
+ },
+ {
+  "expect": "各卷的实际用量",
+  "replace": [
+   "\"volume_bytes\": {\"example_ak-data\": 53248, \"example_pg-data\": 51097600}",
+   "\"volume_bytes\": null"
+  ]
+ },
+ {
+  "expect": "tokens.used 应该是非负整数",
+  "replace": [
+   "\"unsettled\": null, \"used\": null}",
+   "\"unsettled\": null}"
+  ]
+ },
+ {
+  "expect": "tokens.authorized 应该是非负整数",
+  "replace": [
+   "\"authorized\": 100000",
+   "\"authorized\": \"unlimited\""
+  ]
+ },
+ {
+  "expect": "tokens.new_calls",
+  "replace": [
+   "\"new_calls\": false",
+   "\"new_calls\": null"
+  ]
+ },
+ {
+  "expect": "cpu_usec 却变小了",
+  "replace": [
+   "\"cpu_usec\": 3500000",
+   "\"cpu_usec\": 900000"
+  ]
+ },
+ {
+  "expect": "累计的微秒数",
+  "replace": [
+   "\"cpu_usec\": 200000",
+   "\"cpu_usec\": 0.2"
+  ]
+ }
+]

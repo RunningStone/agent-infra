@@ -1,0 +1,1 @@
+PIN = {'native': '@@LONG_NATIVE_SHA@@', 'shadow': {'container': '@@LONG_SUBMIT_CONTAINER@@', 'done': '@@LONG_DONE_SHA@@', 'installation': '@@MSG_LONG_INSTALLATION@@', 'intent': '@@LONG_INTENT_SHA@@', 'job': '@@LONG_PRIOR_JOB_ID@@', 'proof': '@@LONG_PROOF_SHA@@'}}

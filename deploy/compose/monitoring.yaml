@@ -1,0 +1,127 @@
+# Prometheus、Alertmanager、Grafana，以及给 Akmatori 用的只读查询代理。
+x-defaults: &defaults
+  platform: ${PLATFORM:?}
+  profiles: [monitoring]
+  pull_policy: missing
+  restart: unless-stopped
+  stop_grace_period: 25s
+  pids_limit: 160
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: local, options: {compress: "true", max-file: "3", max-size: 5m}}
+
+services:
+  prometheus:
+    <<: *defaults
+    image: ${PROMETHEUS_IMAGE:?}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.wal-compression
+      - --query.max-concurrency=3
+      - --query.max-samples=1000000
+      - --storage.tsdb.wal-segment-size=16MB
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 420MiB}
+    cpus: ${PROMETHEUS_CPUS:?}
+    mem_limit: ${PROMETHEUS_MEM:?}
+    memswap_limit: ${PROMETHEUS_MEM:?}
+    networks: {edge: {}, telemetry: {}}
+    volumes:
+      - {type: bind, source: "${FILE_MONITORING_PROMETHEUS_YML:?}", target: /etc/prometheus/prometheus.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${FILE_MONITORING_RULES_YML:?}", target: /etc/prometheus/rules.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: prom-data, target: /prometheus}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:9090/-/ready"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  alertmanager:
+    <<: *defaults
+    image: ${ALERTMANAGER_IMAGE:?}
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --data.retention=72h
+      - --cluster.listen-address=
+    environment: {GOMAXPROCS: "1", GOMEMLIMIT: 128MiB}
+    cpus: ${ALERTMANAGER_CPUS:?}
+    mem_limit: ${ALERTMANAGER_MEM:?}
+    memswap_limit: ${ALERTMANAGER_MEM:?}
+    networks: {telemetry: {}, alert-intake: {}}
+    volumes:
+      - {type: bind, source: "${FILE_MONITORING_ALERTMANAGER_YML:?}", target: /etc/alertmanager/alertmanager.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: alert-data, target: /alertmanager}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:9093/-/ready"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  grafana:
+    <<: *defaults
+    image: ${GRAFANA_IMAGE:?}
+    environment:
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /opt/compute/overview.json
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/key/password
+      GF_SERVER_ROOT_URL: http://127.0.0.1:${OPS_PORT:?}/ops/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 512MiB
+    cpus: ${GRAFANA_CPUS:?}
+    mem_limit: ${GRAFANA_MEM:?}
+    memswap_limit: ${GRAFANA_MEM:?}
+    networks: {telemetry: {}}
+    volumes:
+      - {type: bind, source: "${FILE_MONITORING_DATASOURCE_YML:?}", target: /etc/grafana/provisioning/datasources/compute.yaml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${FILE_MONITORING_PROVIDER_YML:?}", target: /etc/grafana/provisioning/dashboards/compute.yaml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${FILE_MONITORING_OVERVIEW_JSON:?}", target: /opt/compute/overview.json, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: grafana-data, target: /var/lib/grafana}
+      - {type: volume, source: grafana-key, target: /run/key, read_only: true, volume: {nocopy: true}}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:3000/ops/api/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  prometheus-query:
+    image: ${NGINX_IMAGE:?}
+    profiles: [monitoring]
+    pull_policy: missing
+    restart: unless-stopped
+    entrypoint: [nginx, -g, "daemon off;", -c, /etc/nginx/prometheus-query.conf]
+    user: "101:101"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 24
+    cpus: ${PROMETHEUS_QUERY_CPUS:?}
+    mem_limit: ${PROMETHEUS_QUERY_MEM:?}
+    networks: {telemetry: {}, prom-query: {}}
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+    volumes:
+      - {type: bind, source: "${FILE_MONITORING_PROMETHEUS_QUERY_CONF:?}", target: /etc/nginx/prometheus-query.conf, read_only: true, bind: {create_host_path: false}}
+
+networks:
+  edge: {internal: true}
+  telemetry: {internal: true}
+  prom-query: {internal: true}
+  alert-intake: {internal: true}
+
+volumes:
+  prom-data: {}
+  alert-data: {}
+  grafana-data: {}
+  grafana-key: {}

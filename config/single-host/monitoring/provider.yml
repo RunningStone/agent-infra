@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: compute
+    orgId: 1
+    folder: Compute Infrastructure
+    type: file
+    allowUiUpdates: false
+    disableDeletion: true
+    updateIntervalSeconds: 60
+    options:
+      path: /opt/compute

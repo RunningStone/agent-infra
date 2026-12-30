@@ -1,0 +1,21 @@
+route:
+  receiver: local-only
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 2m
+  repeat_interval: 6h
+  routes:
+    - receiver: akmatori-read-only
+      continue: true
+    - receiver: local-only
+receivers:
+  - name: local-only
+  - name: akmatori-read-only
+    webhook_configs:
+      - url: "http://akmatori-private-alert-ingress:3000/webhook/alert/@@AKMATORI_ALERT_SOURCE@@"
+        send_resolved: true
+        http_config:
+          follow_redirects: false
+          authorization:
+            type: Bearer
+            credentials_file: /alertmanager/agent-infra-v1.bearer

@@ -1,0 +1,23 @@
+{
+ "schema": "agentinfra.lf-seat-order/1",
+ "go": "@@MSG_SEAT_GO@@",
+ "rollback_go": "@@MSG_SEAT_ROLLBACK_GO@@",
+ "order_from": 1798556400,
+ "order_until": 1801126800,
+ "script": "@@NODE_B_HOME@@/devslot-runtime/devslot/switch/devslot.py",
+ "script_sha256": "@@PIN_SEAT_SCRIPT@@",
+ "manifest": "@@NODE_B_HOME@@/devslot-runtime/devslot/switch/MANIFEST.sha256",
+ "manifest_sha256": "@@PIN_SEAT_MANIFEST@@",
+ "home": "@@NODE_B_HOME@@/devslot-runtime/devslot",
+ "env": {
+  "HOME": "@@NODE_B_HOME@@",
+  "USER": "@@NODE_B_ACCOUNT@@",
+  "LOGNAME": "@@NODE_B_ACCOUNT@@",
+  "LANG": "C.UTF-8",
+  "PATH": "@@NODE_B_HOME@@/devslot-runtime/bin:/usr/local/bin:/usr/bin:/bin"
+ },
+ "network": "NARROW",
+ "allow": [
+  ["127.0.0.1", 18090]
+ ]
+}

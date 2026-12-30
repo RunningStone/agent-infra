@@ -1,0 +1,1018 @@
+{
+ "schema": "agent-infra.cutover/1",
+ "required": [
+  "item01",
+  "item02",
+  "item03",
+  "item04",
+  "item05",
+  "item06",
+  "item07",
+  "item08",
+  "item09"
+ ],
+ "steps": [
+  {
+   "id": "item01-files",
+   "phase": "files",
+   "places": [
+    "renewal",
+    "renewal-base",
+    "dev-seat",
+    "dev-slot-client",
+    "dev-slot-ep",
+    "nodeb"
+   ]
+  },
+  {
+   "id": "item02-files",
+   "phase": "files",
+   "places": [
+    "supervisor",
+    "eval",
+    "health"
+   ]
+  },
+  {
+   "id": "item03-files",
+   "phase": "files",
+   "places": [
+    "dev-slot-local",
+    "dev-slot-home",
+    "dev-seat-mac",
+    "dev-seat-authority",
+    "lf-site",
+    "lf-site-eval",
+    "dev-site-authority",
+    "dev-site-units",
+    "dev-slot-gate"
+   ]
+  },
+  {
+   "id": "item04-files",
+   "phase": "files",
+   "places": [
+    "dev-slot-switch"
+   ]
+  },
+  {
+   "id": "item05-files",
+   "phase": "files",
+   "places": [
+    "jobs",
+    "jobs-nodeb",
+    "jobs-short",
+    "jobs-long",
+    "remote-workflows"
+   ]
+  },
+  {
+   "id": "item06-files",
+   "phase": "files",
+   "places": [
+    "receipts"
+   ]
+  },
+  {
+   "id": "item08-files",
+   "phase": "files",
+   "places": [
+    "storage-node-a",
+    "storage-node-b"
+   ]
+  },
+  {
+   "id": "item09-files",
+   "phase": "files",
+   "places": [
+    "reboot-node-a",
+    "reboot-agent",
+    "reboot-node-b",
+    "reboot-units"
+   ]
+  },
+  {
+   "id": "item07-monitor-base",
+   "places": [
+    "monitor07",
+    "proxy07"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 5,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item02-window-pause",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 10,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item02-supervisor-pause",
+   "places": [
+    "supervisor"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 20,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item01-rebind-on-return",
+   "places": [
+    "renewal-base"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 30,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item03-ep-pause",
+   "places": [
+    "dev-slot-gate"
+   ],
+   "host": "nodeb",
+   "phase": "stop",
+   "order": 40,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-old-check"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-old-off"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-old-off-verify"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-old-on"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-old-on-verify"
+   ]
+  },
+  {
+   "id": "item02-broker-nodeb-return",
+   "places": [
+    "remote-workflows"
+   ],
+   "host": "nodeb",
+   "phase": "stop",
+   "order": 50,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "live",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ]
+  },
+  {
+   "id": "item02-broker-mac-return",
+   "places": [
+    "eval"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 60,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "live",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ]
+  },
+  {
+   "id": "item02-tls-mac-return",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "stop",
+   "order": 70,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ]
+  },
+  {
+   "id": "item02-tls-nodeb-return",
+   "places": [
+    "remote-workflows"
+   ],
+   "host": "nodeb",
+   "phase": "stop",
+   "order": 80,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ]
+  },
+  {
+   "id": "item02-tls-nodeb-refresh",
+   "places": [
+    "remote-workflows"
+   ],
+   "host": "nodeb",
+   "phase": "switch",
+   "order": 10,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ]
+  },
+  {
+   "id": "item02-tls-mac-refresh",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "switch",
+   "order": 20,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "tls",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ]
+  },
+  {
+   "id": "nodeb-ep",
+   "places": [
+    "dev-slot-gate"
+   ],
+   "host": "nodeb",
+   "phase": "switch",
+   "order": 30,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/lf-site/code/nodeb_place.py",
+    "ep-check"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/lf-site/code/nodeb_place.py",
+    "ep"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/lf-site/code/nodeb_place.py",
+    "ep-idle-verify"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-new-off"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "-",
+    "ep-new-off-verify"
+   ]
+  },
+  {
+   "id": "item02-broker-nodeb-refresh",
+   "places": [
+    "remote-workflows"
+   ],
+   "host": "nodeb",
+   "phase": "switch",
+   "order": 40,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "nodeb",
+    "@@NODEB_HOME@@",
+    "@@NODEB_SSH@@",
+    "@@NODEB_HOME@@/.agent-infra-resident/resident-example-v1/.cutover-@@GO@@/index.json"
+   ]
+  },
+  {
+   "id": "item02-broker-mac-refresh",
+   "places": [
+    "eval"
+   ],
+   "host": "mac",
+   "phase": "switch",
+   "order": 50,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "apply": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "on",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "verify": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "read",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "undo": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "off",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ],
+   "restored": [
+    "/usr/bin/python3",
+    "-IBS",
+    "integration/cutover_services.py",
+    "stopped",
+    "broker",
+    "@@ACCOUNT@@",
+    "mac",
+    "@@MAC_HOME@@",
+    "@@NODEB_SSH@@"
+   ]
+  },
+  {
+   "id": "item01-bind",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "switch",
+   "order": 90,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item05-mac-ready",
+   "places": [
+    "jobs"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 10,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item03-mac-seat",
+   "places": [
+    "dev-slot-local"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 20,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item02-supervisor-resume",
+   "places": [
+    "supervisor"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 30,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item02-window-resume",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 40,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item01-running",
+   "places": [
+    "renewal"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 99,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item07-monitor-reload",
+   "places": [
+    "monitor07",
+    "proxy07"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 100,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  },
+  {
+   "id": "item07-monitor-agents",
+   "places": [
+    "health",
+    "reboot-agent"
+   ],
+   "host": "mac",
+   "phase": "start",
+   "order": 101,
+   "timeout": 60,
+   "before": [
+    "/usr/bin/true"
+   ],
+   "apply": [
+    "/usr/bin/true"
+   ],
+   "verify": [
+    "/usr/bin/true"
+   ],
+   "undo": [
+    "/usr/bin/true"
+   ],
+   "restored": [
+    "/usr/bin/true"
+   ]
+  }
+ ]
+}

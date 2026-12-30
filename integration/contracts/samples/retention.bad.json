@@ -1,0 +1,65 @@
+[
+ {
+  "expect": "越界",
+  "replace": [
+   "scratch/cache",
+   "../other-job/cache"
+  ]
+ },
+ {
+  "expect": "越界",
+  "replace": [
+   "scratch/cache",
+   "/example/managed/example-001/scratch"
+  ]
+ },
+ {
+  "expect": "没有写用途",
+  "replace": [
+   "\"policy\": \"disposable\"",
+   "\"note\": \"临时\""
+  ]
+ },
+ {
+  "expect": "正整数 days",
+  "replace": [
+   "\"days\": 3",
+   "\"days\": 0"
+  ]
+ },
+ {
+  "expect": "说法冲突",
+  "replace": [
+   "scratch/cache",
+   "reference"
+  ]
+ },
+ {
+  "expect": "说法冲突",
+  "replace": [
+   "scratch/cache",
+   "Reference/Golden.json"
+  ]
+ },
+ {
+  "expect": "规范的绝对路径",
+  "replace": [
+   "\"/example/managed/example-001\"",
+   "\"/\""
+  ]
+ },
+ {
+  "expect": "缺 items",
+  "replace": [
+   "\"items\"",
+   "\"artifact_list\""
+  ]
+ },
+ {
+  "expect": "version",
+  "replace": [
+   "\"version\": 1",
+   "\"version\": true"
+  ]
+ }
+]

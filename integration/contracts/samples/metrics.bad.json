@@ -1,0 +1,100 @@
+[
+ {
+  "expect": "说读到了队列，却缺 ci_jobs_idle",
+  "replace": [
+   "ci_jobs_idle 0\n",
+   ""
+  ]
+ },
+ {
+  "expect": "说读到了磁盘，却缺 ci_spool_bytes",
+  "replace": [
+   "ci_spool_bytes 65536\n",
+   ""
+  ]
+ },
+ {
+  "expect": "缺 ci_sample_seconds",
+  "replace": [
+   "ci_sample_seconds 1767225600\n",
+   ""
+  ]
+ },
+ {
+  "expect": "只能是 0 或 1",
+  "replace": [
+   "ci_queue_ok 1",
+   "ci_queue_ok 2"
+  ]
+ },
+ {
+  "expect": "非负的数",
+  "replace": [
+   "ci_jobs_held 0",
+   "ci_jobs_held NaN"
+  ]
+ },
+ {
+  "expect": "标签不对",
+  "replace": [
+   "ci_production_slot_fresh{site=\"node-a\"}",
+   "ci_production_slot_fresh{host=\"node-a\"}"
+  ]
+ },
+ {
+  "expect": "出现了两次",
+  "replace": [
+   "ci_jobs_held 0\n",
+   "ci_jobs_held 0\nci_jobs_held 0\n"
+  ]
+ },
+ {
+  "expect": "契约里没有 ci_queue_length",
+  "replace": [
+   "ci_jobs_idle 0",
+   "ci_queue_length 0"
+  ]
+ },
+ {
+  "expect": "看不懂",
+  "replace": [
+   "ci_slots 2",
+   "ci_slots"
+  ]
+ },
+ {
+  "expect": "没读到队列，却带着 ci_jobs_running",
+  "replace": [
+   "ci_queue_ok 1",
+   "ci_queue_ok 0"
+  ]
+ },
+ {
+  "expect": "没读到磁盘，却带着 ci_spool_bytes",
+  "replace": [
+   "ci_storage_probe_ok 1",
+   "ci_storage_probe_ok 0"
+  ]
+ },
+ {
+  "expect": "看不懂",
+  "replace": [
+   "ci_production_slot_fresh{site=\"node-a\"}",
+   "ci_production_slot_fresh{site=\"node-a\" 坏标签}"
+  ]
+ },
+ {
+  "expect": "看不懂",
+  "replace": [
+   "ci_production_slot_fresh{site=\"node-a\"}",
+   "ci_production_slot_fresh{site=\"node-a\",site2}"
+  ]
+ },
+ {
+  "expect": "标签重复",
+  "replace": [
+   "ci_production_slot_fresh{site=\"node-a\"}",
+   "ci_production_slot_fresh{site=\"node-a\",site=\"node-b\"}"
+  ]
+ }
+]

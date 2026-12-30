@@ -1,0 +1,139 @@
+{
+ "akmatori": {
+  "alerts": [],
+  "approval": {
+   "anchor_utc": "2026-01-01T00:00:00Z",
+   "by": "Example Operations",
+   "included_in": "example-generation-v1",
+   "ref": "example approval"
+  },
+  "checksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "next": {
+   "delta": [0, 0],
+   "end": 1767484800,
+   "key": ["akmatori", "node-a", "colima", 1767398400],
+   "prepared_at": 1767312000,
+   "review_ref": "example approval",
+   "start": 1767398400
+  },
+  "receipts": [
+   {
+    "approval_ref": "example approval",
+    "delta": [0, 0],
+    "end": 1767312000,
+    "included": [400, 512],
+    "key": ["akmatori", "node-a", "colima", 1767225600],
+    "kind": "initial",
+    "meter_window": null,
+    "observed_at": 1767225600,
+    "policy": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prepared": null,
+    "previous": null,
+    "reading": {
+     "components": {
+      "postgres": {
+       "cpu_usec": 1000000,
+       "extra_swap_mib": 0,
+       "healthy": true,
+       "instance": "example-instance-postgres",
+       "limit": [300, 384],
+       "log_bytes": 8192,
+       "logging": ["local", "5m", "3"],
+       "memory_bytes": 20000000
+      },
+      "proxy": {
+       "cpu_usec": 1000000,
+       "extra_swap_mib": 0,
+       "healthy": true,
+       "instance": "example-instance-proxy",
+       "limit": [100, 128],
+       "log_bytes": 8192,
+       "logging": ["local", "5m", "3"],
+       "memory_bytes": 20000000
+      }
+     },
+     "disk_available_bytes": 64000000000,
+     "generation": "example-generation-v1",
+     "observed_at": 1767225600,
+     "review_ref": "example approval",
+     "volume_bytes": {"example_ak-data": 53248, "example_pg-data": 51097600}
+    },
+    "remaining": [1100, 1462],
+    "start": 1767225600,
+    "tokens": {"authorized": null, "new_calls": false, "unsettled": null, "used": null},
+    "volume_quota_bytes": null
+   },
+   {
+    "approval_ref": "example approval",
+    "delta": [0, 0],
+    "end": 1767398400,
+    "included": [400, 512],
+    "key": ["akmatori", "node-a", "colima", 1767312000],
+    "kind": "renewed",
+    "meter_window": null,
+    "observed_at": 1767312000,
+    "policy": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "prepared": null,
+    "previous": null,
+    "reading": {
+     "components": {
+      "postgres": {
+       "cpu_usec": 3500000,
+       "healthy": true,
+       "instance": "example-instance-postgres",
+       "limit": [300, 384]
+      },
+      "proxy": {
+       "cpu_usec": 200000,
+       "healthy": true,
+       "instance": "example-instance-proxy-2",
+       "limit": [100, 128]
+      }
+     },
+     "disk_available_bytes": 64000000000,
+     "generation": "example-generation-v1",
+     "observed_at": 1767312000,
+     "review_ref": "example approval",
+     "volume_bytes": {"example_ak-data": 0, "example_pg-data": 52000000}
+    },
+    "remaining": [1100, 1462],
+    "start": 1767312000,
+    "tokens": {"authorized": 100000, "new_calls": true, "unsettled": 0, "used": 0},
+    "volume_quota_bytes": 10000000000
+   }
+  ]
+ },
+ "capacity": [8000, 15958],
+ "commitments": {
+  "example-control": {
+   "limit": [150, 64],
+   "source": "example batch approval",
+   "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "example-control-log": {
+   "limit": [100, 64],
+   "source": "example batch approval",
+   "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "example-mysql": {
+   "limit": [1500, 8192],
+   "source": "example-mysql.json",
+   "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "example-platform": {
+   "limit": [1500, 1024],
+   "source": "example-platform.json",
+   "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "native-one-worker": {
+   "limit": [450, 512],
+   "source": "example job reserve"
+  }
+ },
+ "generation": "example-generation-v1",
+ "host": "node-a",
+ "other_and_protected": [3700, 9856],
+ "remaining": [1100, 1462],
+ "resident": [3200, 4640],
+ "schema": "agent-infra-node-allocation/v1"
+}

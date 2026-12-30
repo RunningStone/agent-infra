@@ -1,0 +1,20 @@
+# 复制到部署目录，改名为 local.compose.yaml，权限 0600。下面均为 RFC 5737 示例假值。
+services:
+  cm-production:
+    labels: {example.stack: compute}
+    networks: {pool: {ipv4_address: 192.0.2.2}}
+  submit-production:
+    labels: {example.stack: compute}
+    networks: {pool: {ipv4_address: 192.0.2.3}}
+  prometheus:
+    labels: {example.stack: compute}
+    networks: {edge: {ipv4_address: 192.0.2.20}}
+  prometheus-query:
+    networks: {prom-query: {ipv4_address: 192.0.2.123}}
+  proxy:
+    labels: {example.stack: compute}
+    networks: {edge: {ipv4_address: 192.0.2.18}}
+  mcp-gateway:
+    networks: {prom-query: {ipv4_address: 192.0.2.122}}
+  akmatori-agent:
+    networks: {model-net: {ipv4_address: 192.0.2.131}}

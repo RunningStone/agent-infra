@@ -1,0 +1,6 @@
+  # 调度指标由提交端写成文件，经 proxy 模块转交
+  - job_name: pool
+    metrics_path: /pool
+    sample_limit: 100
+    static_configs:
+      - targets: ["proxy:8099"]

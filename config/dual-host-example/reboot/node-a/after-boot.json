@@ -1,0 +1,13 @@
+{
+ "schema": "agent-infra.after-boot/1",
+ "remote_units": [
+  {
+   "unit": "dev-site.service",
+   "when": "installed"
+  },
+  {
+   "unit": "devslot-watch.service",
+   "when": "handed-over"
+  }
+ ]
+}

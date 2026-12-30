@@ -1,0 +1,79 @@
+[
+ {
+  "expect": "version",
+  "replace": [
+   "\"version\": \"4\"",
+   "\"version\": \"3\""
+  ]
+ },
+ {
+  "expect": "缺标签 alertname",
+  "replace": [
+   "\"alertname\": \"ComputeQueueBlocked\",",
+   ""
+  ]
+ },
+ {
+  "expect": "endsAt 应该是空时间",
+  "replace": [
+   "0001-01-01T00:00:00Z",
+   "2026-01-01T00:09:00Z"
+  ]
+ },
+ {
+  "expect": "没有恢复时间",
+  "replace": [
+   "2026-01-01T00:05:00Z",
+   "0001-01-01T00:00:00Z"
+  ]
+ },
+ {
+  "expect": "fingerprint",
+  "replace": [
+   "0a1b2c3d4e5f6071",
+   "0a1b"
+  ]
+ },
+ {
+  "expect": "被截掉",
+  "replace": [
+   "\"truncatedAlerts\": 0",
+   "\"truncatedAlerts\": 3"
+  ]
+ },
+ {
+  "expect": "对不上",
+  "replace": [
+   "\"receiver\": \"akmatori\",\n \"status\": \"firing\"",
+   "\"receiver\": \"akmatori\",\n \"status\": \"resolved\""
+  ]
+ },
+ {
+  "expect": "startsAt 不是有效时间",
+  "replace": [
+   "2026-01-01T00:00:15.123Z",
+   "just now"
+  ]
+ },
+ {
+  "expect": "startsAt 不是有效时间",
+  "replace": [
+   "2026-01-01T00:00:15.123Z",
+   "2026-02-30T00:00:15.123Z"
+  ]
+ },
+ {
+  "expect": "没有恢复时间",
+  "replace": [
+   "2026-01-01T00:05:00Z",
+   "2026-01-01T25:05:00Z"
+  ]
+ },
+ {
+  "expect": "恢复时间比触发还早",
+  "replace": [
+   "2026-01-01T00:05:00Z",
+   "2025-12-31T23:59:59.999999999Z"
+  ]
+ }
+]

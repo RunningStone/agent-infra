@@ -1,0 +1,37 @@
+# 唯一的网页入口，并把调度指标转交给 Prometheus。
+# 它不等别的模块：缺了谁，对应的页面返回 502，自己照常健康。
+services:
+  proxy:
+    platform: ${PLATFORM:?}
+    profiles: [proxy]
+    pull_policy: missing
+    restart: unless-stopped
+    stop_grace_period: 25s
+    pids_limit: 160
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: local, options: {compress: "true", max-file: "3", max-size: 5m}}
+    image: ${NGINX_IMAGE:?}
+    cpus: ${PROXY_CPUS:?}
+    mem_limit: ${PROXY_MEM:?}
+    memswap_limit: ${PROXY_MEM:?}
+    networks: {edge: {}, telemetry: {}, web: {}}
+    tmpfs: ["/var/cache/nginx:size=40m,mode=0777"]
+    volumes:
+      - {type: bind, source: "${FILE_PROXY_DEFAULT_CONF:?}", target: /etc/nginx/conf.d/default.conf, read_only: true, bind: {create_host_path: false}}
+      - {type: volume, source: web-auth, target: /auth, read_only: true, volume: {nocopy: true}}
+      - {type: volume, source: metrics, target: /metrics, read_only: true}
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8099/healthz"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  edge: {internal: true}
+  telemetry: {internal: true}
+  web: {internal: true}
+
+volumes:
+  web-auth: {}
+  metrics: {}

@@ -1,0 +1,78 @@
+{
+ "title": "Agent Infra Dual Host Example",
+ "uid": "agent-infra-dual-example",
+ "description": "双节点参考看板：调度队列、凭据续期与容量。",
+ "editable": false,
+ "timezone": "utc",
+ "schemaVersion": 39,
+ "refresh": "30s",
+ "time": {
+  "from": "now-3h",
+  "to": "now"
+ },
+ "links": [
+  {
+   "title": "内部告警",
+   "url": "http://127.0.0.1:@@OPS_PORT@@/local-alerts",
+   "type": "link",
+   "targetBlank": true
+  },
+  {
+   "title": "Akmatori",
+   "url": "http://127.0.0.1:@@AKMATORI_PORT@@/",
+   "type": "link",
+   "targetBlank": true
+  }
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "排队作业",
+   "type": "stat",
+   "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_jobs_idle", "instant": true, "refId": "A"}]
+  },
+  {
+   "id": 2,
+   "title": "运行中作业",
+   "type": "stat",
+   "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_jobs_running", "instant": true, "refId": "A"}]
+  },
+  {
+   "id": 3,
+   "title": "节点槽位新鲜度",
+   "type": "stat",
+   "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_production_slot_fresh", "instant": true, "refId": "A"}]
+  },
+  {
+   "id": 4,
+   "title": "续期健康状态",
+   "type": "stat",
+   "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_renewal_healthy", "instant": true, "refId": "A"}]
+  },
+  {
+   "id": 5,
+   "title": "远端节点登录（按上次批准推算）",
+   "description": "按上次批准时间推算远端 SSH 会话剩余秒数。",
+   "type": "stat",
+   "gridPos": {"x": 0, "y": 4, "w": 12, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_remote_login_expiry_seconds - time()", "instant": true, "refId": "A"}]
+  },
+  {
+   "id": 6,
+   "title": "远端节点显存占用",
+   "type": "stat",
+   "gridPos": {"x": 12, "y": 4, "w": 12, "h": 4},
+   "datasource": {"type": "prometheus", "uid": "compute-prom"},
+   "targets": [{"expr": "ci_remote_vram_used_bytes", "instant": true, "refId": "A"}]
+  }
+ ]
+}

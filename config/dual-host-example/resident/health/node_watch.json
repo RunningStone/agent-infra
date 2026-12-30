@@ -1,0 +1,17 @@
+{
+ "home": "@@NODE_B_HOME@@",
+ "containers": {
+  "executor": "agentinfra-node-b-devslot-ep",
+  "relay-cm": "agent-infra-relay-cm",
+  "relay-submit": "agent-infra-relay-submit"
+ },
+ "directories": {
+  "work": "~/work",
+  "devslot": "~/devslot-runtime"
+ },
+ "container_notes": {
+  "agentinfra-node-b-devslot-ep": "远端节点常驻 HTCondor 执行容器（提供批处理长短槽与受控开发槽）。",
+  "agent-infra-relay-submit": "连接远端执行节点与控制节点提交端的专用传输容器。",
+  "agent-infra-relay-cm": "连接远端执行节点与中央管理器的专用传输容器。"
+ }
+}

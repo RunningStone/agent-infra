@@ -1,0 +1,133 @@
+groups:
+  - name: compute_health
+    rules:
+      - alert: ComputeScrapeMissing
+        expr: up == 0
+        for: 90s
+        labels: {severity: warning}
+        annotations: {summary: "A local metrics target is unavailable."}
+      - alert: ComputeQueueUnavailable
+        expr: ci_queue_ok != 1 or absent(ci_queue_ok) or time() - ci_sample_seconds > 90
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "The scheduler health sample failed or is stale."}
+      - alert: ComputeQueueBlocked
+        expr: ci_oldest_idle_seconds > 300 or ci_jobs_held > 0 or (ci_jobs_idle > 0 and ci_slots == 0)
+        for: 90s
+        labels: {severity: warning}
+        annotations: {summary: "No execution resource, long wait or held job. Check the job reason."}
+      - alert: ComputeStaleScratch
+        expr: (ci_scratch_count > 0 and on() ci_jobs_running == 0 and on() ci_jobs_transferring == 0) or (ci_scratch_count > 0 and time() - ci_executor_sample_seconds > 90)
+        for: 150s
+        labels: {severity: warning}
+        annotations: {summary: "Workspaces remain after work stopped. Inspect before reclaiming."}
+      - alert: ComputeGuestSpaceLow
+        expr: ci_guest_free_bytes < 51539607552
+        for: 30m
+        labels: {severity: critical}
+        annotations: {summary: "Guest free space below 48 GiB for 30 minutes. Pause admissions and check disk usage."}
+      - alert: ComputeGuestDiskNearlyFull
+        expr: ci_guest_free_bytes < 21474836480
+        for: 30s
+        labels: {severity: critical}
+        annotations: {summary: "Guest free space below 20 GiB for 30 seconds. Pause admissions and free space immediately."}
+      - alert: ComputeJobSpoolTooLarge
+        expr: ci_spool_bytes > 268435456
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "Job spool above 256 MiB for 60 seconds. Pause admissions and check for stalled transfers."}
+      - alert: ComputeSchedulerLogsTooLarge
+        expr: ci_logs_bytes > 100663296
+        for: 60s
+        labels: {severity: critical}
+        annotations: {summary: "Scheduler logs above 96 MiB for 60 seconds. Check log rotation and repeated errors."}
+      - alert: ComputeMaintenanceFailed
+        expr: ci_storage_probe_ok != 1 or absent(ci_storage_probe_ok) or increase(prometheus_tsdb_compactions_failed_total[10m]) > 0 or increase(prometheus_rule_evaluation_failures_total[10m]) > 0 or increase(prometheus_notifications_errors_total[10m]) > 0 or prometheus_config_last_reload_successful == 0 or alertmanager_config_last_reload_successful == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Local storage check, compaction, rule, delivery or configuration failure."}
+      - alert: ComputeMonitoringSpace
+        expr: prometheus_tsdb_storage_blocks_bytes > 201326592 or prometheus_tsdb_wal_storage_size_bytes > 134217728
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Local metric blocks or WAL over target. Check total storage before adding work."}
+  - name: resident
+    interval: 10s
+    rules:
+      - alert: ResidentMetricsStopped
+        expr: absent(up{job="resident"}) or up{job="resident"} != 1 or absent(ci_resident_sample_seconds) or time() - ci_resident_sample_seconds > 55 or ci_resident_sample_seconds - time() > 5
+        for: 20s
+        labels: {severity: critical, node: node-a}
+        annotations: {summary: "Monitoring sample missing or stale."}
+      - alert: ResidentInspectionStopped
+        expr: ci_inspection_healthy == 0
+        for: 0s
+        labels: {severity: critical, node: node-a}
+        annotations: {summary: "Independent resident health results missing or stale."}
+      - alert: ResidentDeliveryStopped
+        expr: ci_delivery_healthy == 0
+        for: 45s
+        labels: {severity: critical, node: node-a}
+        annotations: {summary: "Delivery poller has no complete recent listing."}
+      - alert: RenewalControllerStopped
+        expr: ci_renewal_failed == 1 or ci_renewal_healthy == 0
+        for: 20s
+        labels: {severity: critical, node: node-a}
+        annotations: {summary: "Renewal halted or heartbeats inconsistent."}
+      - alert: RenewalLoginRequired
+        expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_login_wait == 1)
+        for: 0s
+        labels: {severity: critical, node: node-b}
+        annotations:
+          summary: "Remote node login needs attention."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: RenewalDeferred
+        expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_deferred == 1 and ci_renewal_latest_start_seconds <= time())
+        for: 0s
+        labels: {severity: warning, node: node-a}
+        annotations:
+          summary: "Renewal remains deferred at the last start."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: RenewalLate
+        expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_warning_seconds <= time() and ci_renewal_critical_seconds > time())
+        for: 0s
+        labels: {severity: warning, node: node-a}
+        annotations:
+          summary: "No completed replacement by the warning deadline."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: RenewalNearExpiry
+        expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_critical_seconds <= time())
+        for: 0s
+        labels: {severity: critical, node: node-a}
+        annotations:
+          summary: "Current credentials near expiry or expired."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: RenewalExpired
+        expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_expiry_seconds <= time())
+        for: 0s
+        labels: {severity: critical, node: node-a}
+        annotations:
+          summary: "Current credentials expired."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: BudgetResolutionUnavailable
+        expr: ci_budget_resolution_failed == 1
+        for: 1m
+        labels: {severity: warning, node: node-a}
+        annotations: {summary: "Cannot verify or deliver budget recovery."}
+      - alert: RemoteLoginExpiring
+        expr: (ci_remote_login_expiry_seconds - time()) and (ci_remote_login_expiry_seconds - time() <= 3600) and (ci_remote_login_ok == 1)
+        for: 0s
+        labels: {severity: warning, node: node-b}
+        annotations:
+          summary: "Estimated remote SSH login expiry within 1 hour."
+          remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: RemoteLoginRequired
+        expr: ci_remote_login_ok == 0
+        for: 0s
+        labels: {severity: warning, node: node-b}
+        annotations: {summary: "Remote SSH login awaits owner approval."}
+      - alert: RemoteDiskHigh
+        expr: ci_remote_disk_percent > 85
+        for: 5m
+        labels: {severity: warning, node: node-b}
+        annotations: {summary: "Remote node disk usage above 85%."}

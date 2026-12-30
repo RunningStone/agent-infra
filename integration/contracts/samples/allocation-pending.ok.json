@@ -1,0 +1,25 @@
+{
+ "schema": "agent-infra-pending-workload/v1",
+ "allocation_request_id": "example-request-01",
+ "orca_item": 1,
+ "source_item": 2,
+ "source_request": "example message",
+ "associated_business_key": "example-business-01",
+ "state": "registered_pending_allocation",
+ "recorded_at": "2026-01-01T00:00:00+00:00",
+ "site": "node-a",
+ "kind": "independent_static_review",
+ "requested_window_utc": [
+  "2026-01-01T01:00:00Z",
+  "2026-01-01T01:15:00Z"
+ ],
+ "requested_limits": {
+  "logical_cpus": 1,
+  "memory_mib": 128,
+  "processes": 1,
+  "runtime_seconds": 60,
+  "retained_report_bytes": 65536
+ },
+ "reservation": null,
+ "native_job_id": null
+}

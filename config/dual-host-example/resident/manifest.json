@@ -1,0 +1,707 @@
+{
+ "node_homes": {
+  "mac": "MAC_HOME",
+  "nodeb": "NODEB_HOME"
+ },
+ "hosts": {
+  "nodeb": "nodeb"
+ },
+ "places": {
+  "monitor07": {
+   "files": {
+    "prometheus.yml": "@site/monitoring/prometheus.yml",
+    "rules.yml": "@site/monitoring/rules.yml",
+    "overview.json": "@site/monitoring/overview.json"
+   },
+   "to": "~/Library/Application Support/@@COMPUTE@@/releases/example/ops",
+   "host": "mac",
+   "mode": "0644"
+  },
+  "proxy07": {
+   "files": {
+    "proxy.conf": "@site/proxy/default.conf"
+   },
+   "to": "~/Library/Application Support/@@COMPUTE@@/overlays/proxy-example",
+   "host": "mac",
+   "mode": "0600"
+  },
+  "renewal": {
+   "to": "~/Library/Application Support/@@COMPUTE@@/overlays/resident-overlays-v1/production-example/retry-02/a2-controller-r14/release",
+   "host": "mac",
+   "dir_mode": "0700",
+   "files": {
+    "a2-ep-admission/99-gate.conf": "@engine/runtime/resident/renewal/a2-ep-admission/99-gate.conf",
+    "a2-owner-code/a2-native-owner.py": "@engine/runtime/resident/shared/a2-native-owner.py",
+    "a2-owner-code/a2-reservation.py": "@engine/runtime/resident/shared/a2-reservation.py",
+    "a2-owner-code/a2-root-watch.py": "@engine/runtime/resident/shared/a2-root-watch.py",
+    "a2-owner-code/a2-runtime-binding.py": "@engine/runtime/resident/shared/a2-runtime-binding.py",
+    "a2-owner-code/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "a2-owner-code/custody.py": "@engine/runtime/resident/shared/custody.py",
+    "a2-owner-code/isolation_readback.py": "@engine/runtime/resident/shared/isolation_readback.py",
+    "a2-owner-code/joint.py": "@engine/runtime/resident/shared/joint.py",
+    "a2-owner-code/landlock_scope.py": "@engine/runtime/resident/shared/landlock_scope.py",
+    "a2-owner-code/owner_boundary.py": "@engine/runtime/resident/shared/owner_boundary.py",
+    "a2-owner-code/physical.py": "@engine/runtime/resident/shared/physical.py",
+    "a2-owner-code/root_budget.py": "@engine/runtime/resident/shared/root_budget.py",
+    "a2-owner-code/schedd_gate.py": "@engine/runtime/resident/shared/schedd_gate.py",
+    "a2-owner-code/site.py": "@engine/runtime/resident/shared/site.py",
+    "a2-owner-code/write_domain.py": "@engine/runtime/resident/shared/write_domain.py",
+    "a2_entry.py": "@engine/runtime/resident/renewal/a2_entry.py",
+    "a2_hold_policy.py": "@engine/runtime/resident/renewal/a2_hold_policy.py",
+    "approve.py": "@engine/runtime/resident/shared/approve.py",
+    "authority.py": "@engine/runtime/resident/shared/authority.py",
+    "carry_hooks.py": "@engine/runtime/resident/renewal/carry_hooks.py",
+    "coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "continuity/admission_fence.py": "@engine/runtime/resident/renewal/continuity/admission_fence.py",
+    "continuity/broker-rebind-host.py": "@engine/runtime/resident/renewal/continuity/broker-rebind-host.py",
+    "continuity/cut_adapter.py": "@engine/runtime/resident/renewal/continuity/cut_adapter.py",
+    "continuity/gateway-ready.py": "@engine/runtime/resident/renewal/continuity/gateway-ready.py",
+    "continuity/lease-rebind/SHA256.json": "@engine/runtime/resident/renewal/continuity/lease-rebind/SHA256.json",
+    "continuity/lease-rebind/mac-broker-lease.py": "@engine/runtime/resident/renewal/continuity/lease-rebind/mac-broker-lease.py",
+    "continuity/lease-rebind/native-admission.py": "@engine/runtime/resident/renewal/continuity/lease-rebind/native-admission.py",
+    "continuity/lease-rebind/nodeb-broker-lease.py": "@engine/runtime/resident/renewal/continuity/lease-rebind/nodeb-broker-lease.py",
+    "continuity/lease-rebind/supervisor-lease.py": "@engine/runtime/resident/renewal/continuity/lease-rebind/supervisor-lease.py",
+    "continuity/rebind_callback.py": "@engine/runtime/resident/renewal/continuity/rebind_callback.py",
+    "continuity/recovery_steps.py": "@engine/runtime/resident/renewal/continuity/recovery_steps.py",
+    "continuity/route-local.py": "@engine/runtime/resident/renewal/continuity/route-local.py",
+    "continuity/window-rotation.py": "@engine/runtime/resident/renewal/continuity/window-rotation.py",
+    "custody.py": "@engine/runtime/resident/shared/custody.py",
+    "dev_hooks.py": "@engine/runtime/resident/shared/dev_hooks.py",
+    "drive_once.py": "@engine/runtime/resident/renewal/drive_once.py",
+    "entry.py": "@engine/runtime/resident/renewal/entry.py",
+    "ep-public/code/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "ep-public/code/ep-boot.py": "@engine/runtime/resident/shared/ep-boot.py",
+    "ep-public/code/ep-native.py": "@engine/runtime/resident/shared/ep-native.py",
+    "ep-public/code/ep_wait.py": "@engine/runtime/resident/shared/ep_wait.py",
+    "ep-public/code/eval_reload.py": "@engine/runtime/resident/shared/eval_reload.py",
+    "ep-public/code/native_wait.py": "@engine/runtime/resident/shared/native_wait.py",
+    "ep-public/code/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "ep-public/code/starter.py": "@engine/runtime/resident/renewal/ep-public/code/starter.py",
+    "ep-public/etc/ep.conf": "@engine/runtime/resident/renewal/ep-public/etc/ep.conf",
+    "eval_entry.py": "@engine/runtime/resident/renewal/eval_entry.py",
+    "gate_exchange.py": "@engine/runtime/resident/shared/gate_exchange.py",
+    "hot_hooks.py": "@engine/runtime/resident/renewal/hot_hooks.py",
+    "joint.py": "@engine/runtime/resident/shared/joint.py",
+    "long_carry.py": "@engine/runtime/resident/shared/long_carry.py",
+    "long_control.py": "@engine/runtime/resident/renewal/long_control.py",
+    "long_notices.py": "@engine/runtime/resident/renewal/long_notices.py",
+    "long_ticket.py": "@engine/runtime/resident/shared/long_ticket.py",
+    "native.py": "@engine/runtime/resident/shared/native.py",
+    "native_extension.py": "@engine/runtime/resident/renewal/native_extension.py",
+    "order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "peer_permit.py": "@engine/runtime/resident/shared/authority.py",
+    "peers.py": "@engine/runtime/resident/renewal/peers.py",
+    "pool.py": "@engine/runtime/resident/shared/pool.py",
+    "protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "receive.py": "@engine/runtime/resident/renewal/receive.py",
+    "relay_binding.py": "@engine/runtime/resident/renewal/relay_binding.py",
+    "renewal_clock.py": "@engine/runtime/resident/renewal/renewal_clock.py",
+    "renewal_reads.py": "@engine/runtime/resident/renewal/renewal_reads.py",
+    "resident_handoff.py": "@engine/runtime/resident/renewal/resident_handoff.py",
+    "resident_hot.py": "@engine/runtime/resident/renewal/resident_hot.py",
+    "retire_a2.py": "@engine/runtime/resident/shared/retire_a2.py",
+    "retire_pin.py": "@engine/runtime/resident/shared/retire_pin.py",
+    "schedd-gate.baseline-closed.conf": "@engine/runtime/resident/shared/schedd-gate.baseline-closed.conf",
+    "schedd-gate.baseline-open.conf": "@engine/runtime/resident/shared/schedd-gate.baseline-open.conf",
+    "schedd_gate.py": "@engine/runtime/resident/shared/schedd_gate.py",
+    "short-brokers/mac/broker.py": "@engine/runtime/resident/shared/mac-broker.py",
+    "short-brokers/nodeb/broker.py": "@engine/runtime/resident/shared/broker.py",
+    "short_lease.py": "@engine/runtime/resident/renewal/short_lease.py",
+    "stage_probe.py": "@engine/runtime/resident/renewal/stage_probe.py",
+    "supervisor.py": "@engine/runtime/resident/renewal/supervisor.py",
+    "transport/hot-code/hot-epochs.py": "@engine/runtime/resident/shared/hot-epochs.py",
+    "transport/hot-code/hot-host.py": "@engine/runtime/resident/renewal/transport/hot-code/hot-host.py",
+    "transport/hot-code/hot-relay.py": "@engine/runtime/resident/shared/hot-relay.py",
+    "transport/hot-code/phase-pointer.py": "@engine/runtime/resident/shared/phase-pointer.py",
+    "transport/relay-data-route.py": "@engine/runtime/resident/shared/relay-data-route.py",
+    "watch/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "watch/lease-renewal.py": "@engine/runtime/resident/renewal/watch/lease-renewal.py",
+    "watch/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "watch/probe_host.py": "@engine/runtime/resident/renewal/watch/probe_host.py",
+    "watch/protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "watch/watch.py": "@engine/runtime/resident/renewal/watch/watch.py",
+    "watch/watch_eval.py": "@engine/runtime/resident/renewal/watch/watch_eval.py"
+   }
+  },
+  "renewal-base": {
+   "from": "@engine/runtime/resident/renewal-base",
+   "to": "~/Library/Application Support/@@COMPUTE@@/overlays/production-identity/prod-v1",
+   "host": "mac",
+   "mode": "0644"
+  },
+  "supervisor": {
+   "to": "~/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2",
+   "host": "mac",
+   "files": {
+    "a2_entry.py": "@engine/runtime/resident/supervisor/a2_entry.py",
+    "approve.py": "@engine/runtime/resident/shared/approve.py",
+    "coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "dev_hooks.py": "@engine/runtime/resident/shared/dev_hooks.py",
+    "gate_exchange.py": "@engine/runtime/resident/shared/gate_exchange.py",
+    "joint.py": "@engine/runtime/resident/shared/joint.py",
+    "long_bind.py": "@engine/runtime/resident/supervisor/long_bind.py",
+    "long_carry.py": "@engine/runtime/resident/shared/long_carry.py",
+    "long_entry.py": "@engine/runtime/resident/supervisor/long_entry.py",
+    "long_native.py": "@engine/runtime/resident/supervisor/long_native.py",
+    "long_notices.py": "@engine/runtime/resident/shared/long_notices.py",
+    "long_operator.py": "@engine/runtime/resident/supervisor/long_operator.py",
+    "long_pin.py": "@engine/runtime/resident/supervisor/long_pin.py",
+    "long_policy.py": "@engine/runtime/resident/shared/long_policy.py",
+    "long_remove.py": "@engine/runtime/resident/supervisor/long_remove.py",
+    "long_resident.py": "@engine/runtime/resident/supervisor/long_resident.py",
+    "long_rpc.py": "@engine/runtime/resident/supervisor/long_rpc.py",
+    "long_short/__init__.py": "@engine/runtime/resident/supervisor/long_short/__init__.py",
+    "long_short/cut.py": "@engine/runtime/resident/supervisor/long_short/cut.py",
+    "long_short/preimage.py": "@engine/runtime/resident/supervisor/long_short/preimage.py",
+    "long_short/short_policy.py": "@engine/runtime/resident/supervisor/long_short/short_policy.py",
+    "long_supervisor.py": "@engine/runtime/resident/supervisor/long_supervisor.py",
+    "long_ticket.py": "@engine/runtime/resident/shared/long_ticket.py",
+    "native.py": "@engine/runtime/resident/shared/native.py",
+    "order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "nodeb_login.py": "@engine/runtime/resident/shared/nodeb_login.py",
+    "peer_lane.py": "@engine/runtime/resident/supervisor/peer_lane.py",
+    "peer_permit.py": "@engine/runtime/resident/shared/authority.py",
+    "peers.py": "@engine/runtime/resident/shared/peers.py",
+    "phase_switch.py": "@engine/runtime/resident/shared/phase_switch.py",
+    "pool.py": "@engine/runtime/resident/shared/pool.py",
+    "protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "retire_a2.py": "@engine/runtime/resident/shared/retire_a2.py",
+    "retire_pin.py": "@engine/runtime/resident/shared/retire_pin.py",
+    "schedd-gate.baseline-closed.conf": "@engine/runtime/resident/shared/schedd-gate.baseline-closed.conf",
+    "schedd-gate.baseline-open.conf": "@engine/runtime/resident/shared/schedd-gate.baseline-open.conf",
+    "schedd_gate.py": "@engine/runtime/resident/shared/schedd_gate.py",
+    "shadow_ready.py": "@engine/runtime/resident/supervisor/shadow_ready.py",
+    "shadow_sample.py": "@engine/runtime/resident/supervisor/shadow_sample.py",
+    "shadow_switch.py": "@engine/runtime/resident/supervisor/shadow_switch.py",
+    "supervisor.py": "@engine/runtime/resident/supervisor/supervisor.py",
+    "trial_budget.py": "@engine/runtime/resident/shared/trial_budget.py"
+   }
+  },
+  "health": {
+   "files": {
+    "check.py": "@engine/runtime/resident/health/check.py",
+    "mac_guest.py": "@engine/runtime/resident/health/mac_guest.py",
+    "remote_ops.py": "@engine/runtime/resident/health/remote_ops.py",
+    "remote_probe.py": "@engine/runtime/resident/health/remote_probe.py",
+    "resident_metrics.py": "@engine/runtime/resident/health/resident_metrics.py",
+    "resident_notice.py": "@engine/runtime/resident/health/resident_notice.py",
+    "node_watch.json": "@site/resident/health/node_watch.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/health",
+   "host": "mac",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "receipts": {
+   "files": {
+    "usage_receipt.py": "@engine/runtime/resident/receipts/usage_receipt.py",
+    "settings.json": "@site/resident/receipts/settings.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/receipts/code",
+   "host": "mac",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "jobs": {
+   "to": "~/.agent-infra-resident/resident-example-v1/jobs/code",
+   "host": "mac",
+   "mode": "0400",
+   "dir_mode": "0700",
+   "files": {
+    "catalog.json": "@site/resident/jobs/catalog.json",
+    "example.json": "@site/resident/jobs/example.json",
+    "job.py": "@engine/runtime/resident/jobs/job.py",
+    "mac/host.py": "@engine/runtime/resident/jobs/mac/host.py",
+    "mac/inside.py": "@engine/runtime/resident/jobs/mac/inside.py",
+    "mac/ledger.py": "@engine/runtime/resident/jobs/mac/ledger.py",
+    "mac/node.py": "@engine/runtime/resident/jobs/mac/node.py",
+    "mac/settings.json": "@site/resident/jobs/mac/settings.json",
+    "nodeb_login.py": "@engine/runtime/resident/shared/nodeb_login.py",
+    "phase_switch.py": "@engine/runtime/resident/shared/phase_switch.py",
+    "pins.json": "@site/resident/jobs/pins.json",
+    "setup.py": "@engine/runtime/resident/jobs/setup.py",
+    "spec.py": "@engine/runtime/resident/jobs/spec.py"
+   }
+  },
+  "jobs-short": {
+   "files": {
+    "catalog.json": "@site/resident/jobs/catalog.json",
+    "spec.py": "@engine/runtime/resident/jobs/spec.py"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/nodeb-eval/code/workflows/declared-command",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "jobs-long": {
+   "files": {
+    "catalog.json": "@site/resident/jobs/catalog.json",
+    "spec.py": "@engine/runtime/resident/jobs/spec.py"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/eval-long/workflows/declared-command",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "remote-workflows": {
+   "files": {
+    "short/declared-command.py": "@engine/runtime/resident/remote/nodeb-eval/code/workflows/declared-command.py",
+    "short/declared-command/guard.py": "@engine/runtime/resident/remote/nodeb-eval/code/workflows/declared-command/guard.py",
+    "long/declared-command/launch.py": "@engine/runtime/resident/remote/eval-long/workflows/declared-command/launch.py",
+    "long/declared-command/verify.py": "@engine/runtime/resident/remote/eval-long/workflows/declared-command/verify.py",
+    "long/code/bookings.json": "@site/resident/remote/long-lane/code/bookings.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/remote-workflows",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-slot-local": {
+   "files": {
+    "mac_seat.py": "@engine/runtime/dev-slot/mac/mac_seat.py",
+    "seat.json": "@site/dev-slot/mac/seat.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/dev-slot-local/code",
+   "host": "mac",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-slot-home": {
+   "files": {
+    "lf_booking_v1.py": "@engine/runtime/dev-slot/control/lf_booking_v1.py",
+    "lf_bridge.py": "@engine/runtime/dev-slot/control/lf_bridge.py",
+    "lf_channel.py": "@engine/runtime/dev-slot/control/lf_channel.py",
+    "lf_control_v1.py": "@engine/runtime/dev-slot/control/lf_control_v1.py",
+    "lf_custody.py": "@engine/runtime/dev-slot/control/lf_custody.py",
+    "lf_deploy.py": "@engine/runtime/dev-slot/control/lf_deploy.py",
+    "lf_driver.py": "@engine/runtime/dev-slot/control/lf_driver.py",
+    "lf_eval_pin.py": "@engine/runtime/dev-slot/control/lf_eval_pin.py",
+    "lf_fixed_cores.py": "@engine/runtime/dev-slot/site-eval/lf_fixed_cores.py",
+    "lf_guard.py": "@engine/runtime/dev-slot/control/lf_guard.py",
+    "lf_home.py": "@engine/runtime/dev-slot/control/lf_home.py",
+    "lf_home_files.py": "@engine/runtime/dev-slot/control/lf_home_files.py",
+    "lf_hooks.py": "@engine/runtime/dev-slot/control/lf_hooks.py",
+    "lf_link.py": "@engine/runtime/dev-slot/control/lf_link.py",
+    "lf_local_events.py": "@engine/runtime/dev-slot/control/lf_local_events.py",
+    "lf_parallel.py": "@engine/runtime/dev-slot/control/lf_parallel.py",
+    "lf_plan.py": "@engine/runtime/dev-slot/control/lf_plan.py",
+    "lf_policy.py": "@engine/runtime/dev-slot/control/lf_policy.py",
+    "lf_protocol.py": "@engine/runtime/dev-slot/control/lf_protocol.py",
+    "lf_resident.py": "@engine/runtime/dev-slot/control/lf_resident.py",
+    "lf_runtime.py": "@engine/runtime/dev-slot/control/lf_runtime.py",
+    "lf_site_client.py": "@engine/runtime/dev-slot/control/lf_site_client.py",
+    "lf_store.py": "@engine/runtime/dev-slot/control/lf_store.py",
+    "lf_transport.py": "@engine/runtime/dev-slot/control/lf_transport.py",
+    "lf_wait_v1.py": "@engine/runtime/dev-slot/control/lf_wait_v1.py",
+    "site-profiles.json": "@site/dev-slot/control/site-profiles.json"
+   },
+   "host": "mac",
+   "to": "~/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-seat-authority": {
+   "files": {
+    "seat-order.json": "@site/dev-slot/seat/authority/seat-order.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-site/authority",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-site-authority": {
+   "from": "@site/dev-slot/site-authority",
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-site/authority",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-site-units": {
+   "files": {
+    "lf-site.service": "@site/dev-slot/site-units/dev-site.service",
+    "lf-dev-seat.service": "@site/dev-slot/seat/units/dev-seat.service",
+    "lf-dev-seat.service.d/90-agentinfra-lf-limits.conf": "@site/dev-slot/seat/units/limits.conf"
+   },
+   "to": "~/.config/systemd/user",
+   "host": "nodeb",
+   "mode": "0644"
+  },
+  "dev-slot-gate": {
+   "to": "~/.agent-infra-resident/resident-example-v1/nodeb/lf-dev-admission",
+   "host": "nodeb",
+   "mode": "0444",
+   "dir_mode": "0755",
+   "files": {
+    "98-gate.conf": "@engine/runtime/dev-slot/gate/98-gate.conf"
+   }
+  },
+  "dev-slot-switch": {
+   "to": "~/devslot-runtime/devslot/switch",
+   "host": "nodeb",
+   "mode": "0600",
+   "dir_mode": "0700",
+   "files": {
+    "MANIFEST.sha256": "@site/dev-slot/switch/MANIFEST.sha256",
+    "agent/hook.py": "@engine/runtime/dev-slot/switch/agent/hook.py",
+    "agent/takt/SKILL.md": "@engine/runtime/dev-slot/switch/agent/takt/SKILL.md",
+    "broker.py": "@engine/runtime/dev-slot/switch/broker.py",
+    "cgroups.py": "@engine/runtime/dev-slot/switch/cgroups.py",
+    "devslot-watch.service": "@site/dev-slot/switch/devslot-watch.service",
+    "devslot.json": "@site/dev-slot/switch/devslot.json",
+    "devslot.py": "@engine/runtime/dev-slot/switch/devslot.py",
+    "devslot_lease.py": "@engine/runtime/dev-slot/switch/devslot_lease.py",
+    "devslot_run.py": "@engine/runtime/dev-slot/switch/devslot_run.py",
+    "gate.py": "@engine/runtime/dev-slot/switch/gate.py",
+    "machine_view.py": "@engine/runtime/dev-slot/switch/machine_view.py",
+    "supervisor.py": "@engine/runtime/dev-slot/switch/supervisor.py",
+    "takt_pod.py": "@engine/runtime/dev-slot/switch/takt_pod.py",
+    "watch.py": "@engine/runtime/dev-slot/switch/watch.py"
+   }
+  },
+  "storage-node-a": {
+   "files": {
+    "integration/__init__.py": "@engine/integration/__init__.py",
+    "integration/contracts/__init__.py": "@engine/integration/contracts/__init__.py",
+    "integration/contracts/retention.py": "@engine/integration/contracts/retention.py",
+    "integration/storage.py": "@engine/integration/storage.py",
+    "integration/storage_inventory.py": "@engine/integration/storage_inventory.py",
+    "integration/storage_schedule.py": "@engine/integration/storage_schedule.py",
+    "site.json": "@site/storage/node-a.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/storage",
+   "host": "mac",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "storage-node-b": {
+   "files": {
+    "integration/__init__.py": "@engine/integration/__init__.py",
+    "integration/contracts/__init__.py": "@engine/integration/contracts/__init__.py",
+    "integration/contracts/retention.py": "@engine/integration/contracts/retention.py",
+    "integration/storage.py": "@engine/integration/storage.py",
+    "integration/storage_inventory.py": "@engine/integration/storage_inventory.py",
+    "site.json": "@site/storage/node-b.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/storage",
+   "host": "nodeb",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "reboot-node-a": {
+   "files": {
+    "cold_renewal.py": "@engine/runtime/recovery/cold_renewal.py",
+    "cold_host.py": "@engine/runtime/recovery/cold_host.py",
+    "reboot_watch.py": "@engine/runtime/recovery/reboot_watch.py",
+    "reboot_host.py": "@engine/runtime/recovery/reboot_host.py",
+    "starts.json": "@site/recovery/starts.json",
+    "authority.json": "@site/reboot/node-a/authority.json",
+    "after-boot.json": "@site/reboot/node-a/after-boot.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/reboot",
+   "host": "mac",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "reboot-agent": {
+   "files": {
+    "local.@@ACCOUNT@@.agent-infra.supervisor.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.supervisor.plist",
+    "local.@@ACCOUNT@@.agent-infra.reboot-watch.plist": "@site/reboot/node-a/local.@@ACCOUNT@@.agent-infra.reboot-watch.plist",
+    "local.@@ACCOUNT@@.agent-infra.identity-window.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.identity-window.plist",
+    "local.@@ACCOUNT@@.agent-infra.resident-health.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-health.plist",
+    "local.@@ACCOUNT@@.agent-infra.resident-metrics.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-metrics.plist",
+    "local.@@ACCOUNT@@.agent-infra.resident-notice.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-notice.plist",
+    "local.@@ACCOUNT@@.agent-infra.storage-preview.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.storage-preview.plist",
+    "local.@@ACCOUNT@@.agent-infra.dev-slot-mac.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.dev-slot-mac.plist"
+   },
+   "to": "~/Library/LaunchAgents",
+   "host": "mac",
+   "mode": "0600"
+  },
+  "reboot-node-b": {
+   "files": {
+    "reboot_host.py": "@engine/runtime/recovery/reboot_host.py",
+    "boot-units.json": "@site/reboot/node-b/boot-units.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/reboot",
+   "host": "nodeb",
+   "mode": "0600",
+   "dir_mode": "0700"
+  },
+  "reboot-units": {
+   "files": {
+    "agent-infra-boot.service": "@site/reboot/node-b/agent-infra-boot.service"
+   },
+   "to": "~/.config/systemd/user",
+   "host": "nodeb",
+   "mode": "0600"
+  },
+  "eval": {
+   "to": "~/.agent-infra-resident/resident-example-v1/supervisor-retry-02/eval-declared/code",
+   "host": "mac",
+   "files": {
+    "drive.py": "@engine/runtime/resident/short-lane/drive.py",
+    "entry.py": "@engine/runtime/resident/short-lane/entry.py",
+    "gate_exchange.py": "@engine/runtime/resident/shared/gate_exchange.py",
+    "give_back.py": "@engine/runtime/resident/short-lane/give_back.py",
+    "lane.py": "@engine/runtime/resident/short-lane/lane.py",
+    "look.py": "@engine/runtime/resident/short-lane/look.py",
+    "products.py": "@engine/runtime/resident/short-lane/products.py"
+   }
+  },
+  "jobs-nodeb": {
+   "files": {
+    "catalog.json": "@site/resident/jobs/catalog.json",
+    "pins.json": "@site/resident/jobs/pins.json",
+    "setup.py": "@engine/runtime/resident/jobs/setup.py",
+    "spec.py": "@engine/runtime/resident/jobs/spec.py"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/jobs/code",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "nodeb": {
+   "to": "~/.agent-infra-resident/resident-example-v1",
+   "host": "nodeb",
+   "files": {
+    "a2-ep-public/code/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "a2-ep-public/code/ep-boot.py": "@engine/runtime/resident/shared/ep-boot.py",
+    "a2-ep-public/code/ep-native.py": "@engine/runtime/resident/shared/ep-native.py",
+    "a2-ep-public/code/ep_wait.py": "@engine/runtime/resident/shared/ep_wait.py",
+    "a2-ep-public/code/eval_reload.py": "@engine/runtime/resident/shared/eval_reload.py",
+    "a2-ep-public/code/long_ticket.py": "@engine/runtime/resident/remote/a2-ep-public/code/long_ticket.py",
+    "a2-ep-public/code/long_wait.py": "@engine/runtime/resident/remote/a2-ep-public/code/long_wait.py",
+    "a2-ep-public/code/native_wait.py": "@engine/runtime/resident/shared/native_wait.py",
+    "a2-ep-public/code/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "a2-ep-public/code/starter.py": "@engine/runtime/resident/remote/a2-ep-public/code/starter.py",
+    "a2-ep-public/etc/ep.conf": "@engine/runtime/resident/remote/a2-ep-public/etc/ep.conf",
+    "a2-owner-code/a2-native-owner.py": "@engine/runtime/resident/shared/a2-native-owner.py",
+    "a2-owner-code/a2-reservation.py": "@engine/runtime/resident/shared/a2-reservation.py",
+    "a2-owner-code/a2-root-watch.py": "@engine/runtime/resident/shared/a2-root-watch.py",
+    "a2-owner-code/a2-runtime-binding.py": "@engine/runtime/resident/shared/a2-runtime-binding.py",
+    "a2-owner-code/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "a2-owner-code/custody.py": "@engine/runtime/resident/shared/custody.py",
+    "a2-owner-code/isolation_readback.py": "@engine/runtime/resident/shared/isolation_readback.py",
+    "a2-owner-code/joint.py": "@engine/runtime/resident/shared/joint.py",
+    "a2-owner-code/landlock_scope.py": "@engine/runtime/resident/shared/landlock_scope.py",
+    "a2-owner-code/owner_boundary.py": "@engine/runtime/resident/shared/owner_boundary.py",
+    "a2-owner-code/physical.py": "@engine/runtime/resident/shared/physical.py",
+    "a2-owner-code/root_budget.py": "@engine/runtime/resident/shared/root_budget.py",
+    "a2-owner-code/schedd_gate.py": "@engine/runtime/resident/shared/schedd_gate.py",
+    "a2-owner-code/site.py": "@engine/runtime/resident/shared/site.py",
+    "a2-owner-code/write_domain.py": "@engine/runtime/resident/shared/write_domain.py",
+    "eval-long/code/bookings.py": "@engine/runtime/resident/remote/eval-long/code/bookings.py",
+    "eval-long/code/coexist.py": "@engine/runtime/resident/shared/coexist.py",
+    "eval-long/code/dev_hooks.py": "@engine/runtime/resident/shared/dev_hooks.py",
+    "eval-long/code/external_cfd.py": "@engine/runtime/resident/remote/eval-long/code/external_cfd.py",
+    "eval-long/code/given_back.py": "@engine/runtime/resident/remote/eval-long/code/given_back.py",
+    "eval-long/code/joint.py": "@engine/runtime/resident/shared/joint.py",
+    "eval-long/code/long_accept.py": "@engine/runtime/resident/remote/eval-long/code/long_accept.py",
+    "eval-long/code/long_owner.py": "@engine/runtime/resident/remote/eval-long/code/long_owner.py",
+    "eval-long/code/long_policy.py": "@engine/runtime/resident/shared/long_policy.py",
+    "eval-long/code/long_resources.py": "@engine/runtime/resident/remote/eval-long/code/long_resources.py",
+    "eval-long/code/long_site.py": "@engine/runtime/resident/remote/eval-long/code/long_site.py",
+    "eval-long/code/long_ticket.py": "@engine/runtime/resident/shared/long_ticket.py",
+    "eval-long/code/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "eval-long/code/original_entrance.py": "@engine/runtime/resident/remote/eval-long/code/original_entrance.py",
+    "eval-long/code/peer_usage.py": "@engine/runtime/resident/remote/eval-long/code/peer_usage.py",
+    "eval-long/code/pool.py": "@engine/runtime/resident/shared/pool.py",
+    "eval-long/code/protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "eval-long/code/retire_site.py": "@engine/runtime/resident/remote/eval-long/code/retire_site.py",
+    "eval-long/code/schedd_gate.py": "@engine/runtime/resident/shared/schedd_gate.py",
+    "eval-long/code/site_adapter.py": "@engine/runtime/resident/remote/eval-long/code/site_adapter.py",
+    "eval-long/code/site_pool.py": "@engine/runtime/resident/remote/eval-long/code/site_pool.py",
+    "eval-long/code/trial_budget.py": "@engine/runtime/resident/shared/trial_budget.py",
+    "eval-long/workflows/declared-command/launch.py": "@engine/runtime/resident/remote/eval-long/workflows/declared-command/launch.py",
+    "eval-long/workflows/declared-command/verify.py": "@engine/runtime/resident/remote/eval-long/workflows/declared-command/verify.py",
+    "eval-long/workflows/infra-long-probe/launch.py": "@engine/runtime/resident/remote/eval-long/workflows/infra-long-probe/launch.py",
+    "eval-long/workflows/infra-long-probe/verify.py": "@engine/runtime/resident/remote/eval-long/workflows/infra-long-probe/verify.py",
+    "jobs/code/receive.py": "@engine/runtime/resident/remote/jobs/code/receive.py",
+    "nodeb-eval/code/authority.py": "@engine/runtime/resident/shared/authority.py",
+    "nodeb-eval/code/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "nodeb-eval/code/protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "nodeb-eval/code/site_runner.py": "@engine/runtime/resident/remote/nodeb-eval/code/site_runner.py",
+    "nodeb-eval/code/stage_inputs.py": "@engine/runtime/resident/remote/nodeb-eval/code/stage_inputs.py",
+    "nodeb-eval/code/workflows/declared-command.py": "@engine/runtime/resident/remote/nodeb-eval/code/workflows/declared-command.py",
+    "nodeb-eval/code/workflows/declared-command/guard.py": "@engine/runtime/resident/remote/nodeb-eval/code/workflows/declared-command/guard.py",
+    "nodeb-eval/payload-code/authority.py": "@engine/runtime/resident/shared/authority.py",
+    "nodeb-eval/payload-code/order_model.py": "@engine/runtime/resident/shared/order_model.py",
+    "nodeb-eval/payload-code/payload.py": "@engine/runtime/resident/remote/nodeb-eval/payload-code/payload.py",
+    "nodeb-eval/payload-code/protected_io.py": "@engine/runtime/resident/shared/protected_io.py",
+    "nodeb/code/broker.py": "@engine/runtime/resident/shared/broker.py",
+    "nodeb/code/profile.py": "@engine/runtime/resident/remote/nodeb/code/profile.py",
+    "nodeb/code/publication_source.py": "@engine/runtime/resident/remote/nodeb/code/publication_source.py",
+    "nodeb/code/site-control.py": "@engine/runtime/resident/remote/nodeb/code/site-control.py",
+    "nodeb/code/worker.py": "@engine/runtime/resident/remote/nodeb/code/worker.py",
+    "transport/hot-code/hot-epochs.py": "@engine/runtime/resident/shared/hot-epochs.py",
+    "transport/hot-code/hot-relay.py": "@engine/runtime/resident/shared/hot-relay.py",
+    "transport/hot-code/phase-pointer.py": "@engine/runtime/resident/shared/phase-pointer.py",
+    "transport/relay-data-route.py": "@engine/runtime/resident/shared/relay-data-route.py",
+    "eval-long/code/bookings.json": "@site/resident/remote/long-lane/code/bookings.json",
+    "nodeb-eval/code/cfd_pack_plan.py": "@site/resident/remote/cfd_pack_plan.py"
+   }
+  },
+  "dev-seat-mac": {
+   "files": {
+    "lf_seat_ctl.py": "@engine/runtime/dev-slot/seat/mac/lf_seat_ctl.py",
+    "lf_seat_desk.py": "@engine/runtime/dev-slot/seat/mac/lf_seat_desk.py",
+    "lf_seat_order.py": "@engine/runtime/dev-slot/seat/shared/lf_seat_order.py",
+    "lf_seat_pin.py": "@engine/runtime/dev-slot/seat/shared/lf_seat_pin.py",
+    "seat-order.json": "@site/dev-slot/seat/authority/seat-order.json"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/supervisor-retry-02/a2-v2",
+   "host": "mac",
+   "mode": "0400"
+  },
+  "lf-site": {
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-site/code",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700",
+   "files": {
+    "lf_booking_put.py": "@engine/runtime/dev-slot/site/lf_booking_put.py",
+    "lf_box_holder.py": "@engine/runtime/dev-slot/site/lf_box_holder.py",
+    "lf_eval_facts.py": "@engine/runtime/dev-slot/site/lf_eval_facts.py",
+    "lf_ipc.py": "@engine/runtime/dev-slot/site/lf_ipc.py",
+    "lf_site_book.py": "@engine/runtime/dev-slot/site/lf_site_book.py",
+    "lf_site_cli.py": "@engine/runtime/dev-slot/site/lf_site_cli.py",
+    "lf_site_host.py": "@engine/runtime/dev-slot/site/lf_site_host.py",
+    "lf_site_launch.py": "@engine/runtime/dev-slot/site/lf_site_launch.py",
+    "lf_site_service.py": "@engine/runtime/dev-slot/site/lf_site_service.py",
+    "nodeb_place.py": "@engine/runtime/dev-slot/site/nodeb_place.py"
+   }
+  },
+  "lf-site-eval": {
+   "to": "~/.agent-infra-resident/resident-example-v1/eval-long/code",
+   "host": "nodeb",
+   "mode": "0400",
+   "files": {
+    "lf_eval_light.py": "@engine/runtime/dev-slot/site-eval/lf_eval_light.py",
+    "lf_fixed_cores.py": "@engine/runtime/dev-slot/site-eval/lf_fixed_cores.py"
+   }
+  },
+  "dev-slot-ep": {
+   "files": {
+    "code/ep-native.py": "@engine/runtime/dev-slot/ep/code/ep-native.py",
+    "code/lf_fixed_cores.py": "@engine/runtime/dev-slot/site-eval/lf_fixed_cores.py",
+    "code/lf_protocol.py": "@engine/runtime/dev-slot/control/lf_protocol.py",
+    "code/lf_wait_v1.py": "@engine/runtime/dev-slot/control/lf_wait_v1.py",
+    "code/long_ticket.py": "@engine/runtime/dev-slot/ep/code/long_ticket.py",
+    "code/long_wait.py": "@engine/runtime/dev-slot/ep/code/long_wait.py",
+    "code/starter.py": "@engine/runtime/dev-slot/ep/code/starter.py",
+    "etc/ep.conf": "@engine/runtime/dev-slot/ep/etc/ep.conf"
+   },
+   "host": "nodeb",
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-ep-public",
+   "mode": "0444",
+   "dir_mode": "0755"
+  },
+  "dev-slot-client": {
+   "files": {
+    "lf_booking_v1.py": "@engine/runtime/dev-slot/control/lf_booking_v1.py",
+    "lf_eval_pin.py": "@engine/runtime/dev-slot/control/lf_eval_pin.py",
+    "lf_fixed_cores.py": "@engine/runtime/dev-slot/site-eval/lf_fixed_cores.py",
+    "lf_limits.py": "@engine/runtime/dev-slot/control/lf_limits.py",
+    "lf_managed_io.py": "@engine/runtime/dev-slot/control/lf_managed_io.py",
+    "lf_memory.py": "@engine/runtime/dev-slot/control/lf_memory.py",
+    "lf_nodeb.py": "@engine/runtime/dev-slot/control/lf_nodeb.py",
+    "lf_policy.py": "@engine/runtime/dev-slot/control/lf_policy.py",
+    "lf_protocol.py": "@engine/runtime/dev-slot/control/lf_protocol.py",
+    "lf_site_client.py": "@engine/runtime/dev-slot/control/lf_site_client.py",
+    "lf_site_v1.py": "@engine/runtime/dev-slot/control/lf_site_v1.py",
+    "lf_store.py": "@engine/runtime/dev-slot/control/lf_store.py",
+    "lf_wait_v1.py": "@engine/runtime/dev-slot/control/lf_wait_v1.py"
+   },
+   "host": "nodeb",
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-site/code",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "dev-seat": {
+   "files": {
+    "lf_seat_cli.py": "@engine/runtime/dev-slot/seat/nodeb/lf_seat_cli.py",
+    "lf_seat_holder.py": "@engine/runtime/dev-slot/seat/nodeb/lf_seat_holder.py",
+    "lf_seat_order.py": "@engine/runtime/dev-slot/seat/shared/lf_seat_order.py",
+    "lf_seat_pin.py": "@engine/runtime/dev-slot/seat/shared/lf_seat_pin.py",
+    "lf_seat_site.py": "@engine/runtime/dev-slot/seat/nodeb/lf_seat_site.py"
+   },
+   "to": "~/.agent-infra-resident/resident-example-v1/lf-site/code",
+   "host": "nodeb",
+   "mode": "0400",
+   "dir_mode": "0700"
+  },
+  "guest": {
+   "host": "mac",
+   "to": "@@GUEST_HOME@@/agent-infra",
+   "files": {
+    "policy.json": "@site/known-differences.json"
+   },
+   "install": false,
+   "mode": "0600"
+  }
+ },
+ "shared": {},
+ "pins": {
+  "PIN_JOB_SPEC": "jobs/spec.py",
+  "PIN_JOB_CATALOGUE": "jobs/catalog.json",
+  "PIN_JOB_MODULE": "nodeb/nodeb-eval/code/workflows/declared-command.py",
+  "PIN_JOB_GUARD": "nodeb/nodeb-eval/code/workflows/declared-command/guard.py",
+  "PIN_JOB_LAUNCH": "nodeb/eval-long/workflows/declared-command/launch.py",
+  "PIN_JOB_VERIFY": "nodeb/eval-long/workflows/declared-command/verify.py",
+  "PIN_SEAT_SCRIPT": "dev-slot-switch/devslot.py",
+  "PIN_SEAT_MANIFEST": "dev-slot-switch/MANIFEST.sha256",
+  "PIN_SEAT_ORDER": "dev-seat-authority/seat-order.json",
+  "PIN_LEASE_REBIND": "renewal/continuity/lease-rebind/SHA256.json",
+  "PIN_MAC_BROKER_LEASE": "renewal/continuity/lease-rebind/mac-broker-lease.py",
+  "PIN_SUPERVISOR_LEASE": "renewal/continuity/lease-rebind/supervisor-lease.py",
+  "PIN_NATIVE_ADMISSION": "renewal/continuity/lease-rebind/native-admission.py",
+  "PIN_GATE_CLOSED": "renewal/schedd-gate.baseline-closed.conf",
+  "PIN_GATE_OPEN": "renewal/schedd-gate.baseline-open.conf",
+  "PIN_NATIVE": "renewal/native.py",
+  "PIN_NODEB_BROKER_LEASE": "renewal/continuity/lease-rebind/nodeb-broker-lease.py",
+  "PIN_NODEB_WORKER": "nodeb/nodeb/code/worker.py",
+  "PIN_RELAY_DATA_ROUTE": "renewal/transport/relay-data-route.py",
+  "PIN_EVAL_LIGHT": "lf-site-eval/lf_eval_light.py",
+  "PIN_EVAL_FIXED_CORES": "lf-site-eval/lf_fixed_cores.py",
+  "PIN_EVAL_SITE_POOL": "nodeb/eval-long/code/site_pool.py",
+  "PIN_EVAL_POOL": "nodeb/eval-long/code/pool.py",
+  "PIN_EVAL_PEER_USAGE": "nodeb/eval-long/code/peer_usage.py",
+  "PIN_EVAL_DEV_HOOKS": "nodeb/eval-long/code/dev_hooks.py",
+  "PIN_EVAL_TRIAL_BUDGET": "nodeb/eval-long/code/trial_budget.py",
+  "PIN_EVAL_LONG_RESOURCES": "nodeb/eval-long/code/long_resources.py",
+  "PIN_EVAL_LONG_SITE": "nodeb/eval-long/code/long_site.py",
+  "PIN_EVAL_SITE_RUNNER": "nodeb/nodeb-eval/code/site_runner.py",
+  "PIN_EVAL_RECEIVE": "nodeb/jobs/code/receive.py",
+  "PIN_EVAL_LONG_SUPERVISOR": "supervisor/long_supervisor.py",
+  "PIN_EVAL_LONG_ENTRY": "supervisor/long_entry.py",
+  "PIN_EVAL_LONG_RPC": "supervisor/long_rpc.py",
+  "PIN_EVAL_LONG_BIND": "supervisor/long_bind.py",
+  "PIN_EVAL_LANE": "eval/lane.py",
+  "PIN_EVAL_DRIVE": "eval/drive.py"
+ },
+ "modes": {
+  "renewal-base/production-native.py": "0700",
+  "renewal-base/production-tls.py": "0700",
+  "renewal-base/renewal-cut.py": "0700"
+ },
+ "ignore": [
+  "health/last.json",
+  "renewal-base/*",
+  "renewal/continuity/window-*"
+ ],
+ "baseline": {
+  "proxy07/proxy.conf": "sha256:9cc4fed458e1a594320eaaf261232cc15afca6cb35eb7151754ad30b769c969a",
+  "monitor07/prometheus.yml": "sha256:398d5fa6fe4598ed084f9d47dbca35b6f7144650725a51cd07d9f8cbbead2d5d",
+  "monitor07/rules.yml": "sha256:ca8abddc592a4bb31f0f6bb766c8c26f59b2d0b15c662256a795841baf99e0a9",
+  "monitor07/overview.json": "sha256:22abded9792320c39bc4757c57d0e55bc0719b3953c6330e417ffdbac29b6c84"
+ },
+ "hotfix_plain_files": {
+  "mac": [
+   "dev-slot-platform/platform-cutover.py",
+   "dev-slot-platform/routing.json"
+  ],
+  "nodeb": [
+   "jobs-nodeb/setup.py"
+  ]
+ }
+}

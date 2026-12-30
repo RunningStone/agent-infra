@@ -1,0 +1,1 @@
+PIN = '@@RETIRE_RECEIPT_SHA@@'

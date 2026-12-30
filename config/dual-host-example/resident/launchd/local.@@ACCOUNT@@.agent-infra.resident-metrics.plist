@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>Label</key>
+ <string>local.@@ACCOUNT@@.agent-infra.resident-metrics</string>
+ <key>ProgramArguments</key>
+ <array>
+  <string>/usr/bin/python3</string>
+  <string>-IBS</string>
+  <string>@@NODE_A_HOME@@/.agent-infra-resident/resident-example-v1/health/resident_metrics.py</string>
+ </array>
+ <key>RunAtLoad</key>
+ <true/>
+ <key>StartInterval</key>
+ <integer>10</integer>
+</dict>
+</plist>

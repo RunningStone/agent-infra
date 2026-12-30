@@ -1,0 +1,13 @@
+{
+  "node": "node-a",
+  "peer_node": "node-b",
+  "execute_enabled": false,
+  "peer": "@@NODE_B_SSH@@",
+  "remote_storage_dir": "@@NODE_B_HOME@@/.agent-infra-resident/resident-example-v1/storage",
+  "private_exclude_terms": ["devslot-runtime", "secrets", "auth"],
+  "roots": ["@@NODE_A_HOME@@/Library/Application Support/@@COMPUTE@@/cache"],
+  "uncovered": [
+    {"root": "@@NODE_A_OUTPUTS@@", "reason": "NOT inspected. Background task privacy boundary."}
+  ],
+  "free_min_bytes": 21474836480
+}

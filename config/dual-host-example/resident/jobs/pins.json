@@ -1,0 +1,6 @@
+{
+ "short_module": "@@PIN_JOB_MODULE@@",
+ "launch_sha256": "@@PIN_JOB_LAUNCH@@",
+ "verify_sha256": "@@PIN_JOB_VERIFY@@",
+ "catalogue": "@@PIN_JOB_CATALOGUE@@"
+}

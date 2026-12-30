@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent Infra remote node boot preparation (gates closed)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IBS %h/.agent-infra-resident/resident-example-v1/reboot/reboot_host.py boot

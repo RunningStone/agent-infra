@@ -1,0 +1,41 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 8s
+  evaluation_interval: 15s
+  external_labels:
+    site: dual-host-example
+storage:
+  tsdb:
+    retention:
+      time: 3d
+      size: 192MB
+rule_files: [/etc/prometheus/rules.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+scrape_configs:
+  - job_name: prometheus
+    sample_limit: 5000
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+  - job_name: alertmanager
+    sample_limit: 3000
+    static_configs:
+      - targets: ["alertmanager:9093"]
+  - job_name: grafana
+    metrics_path: /ops/metrics
+    sample_limit: 9000
+    static_configs:
+      - targets: ["grafana:3000"]
+  - job_name: pool
+    metrics_path: /pool
+    sample_limit: 100
+    static_configs:
+      - targets: ["proxy:8099"]
+  - job_name: resident
+    scrape_interval: 10s
+    sample_limit: 300
+    metrics_path: /resident
+    static_configs:
+      - targets: ["proxy:8099"]

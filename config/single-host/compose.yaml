@@ -1,0 +1,62 @@
+# 通用单机模板和基础模块的差别：网页入口，以及首次安装时生成密钥的一次性容器。
+x-init: &init
+  image: ${INIT_IMAGE:?}
+  platform: ${PLATFORM:?}
+  pull_policy: missing
+  restart: "no"
+  network_mode: none
+  cpus: 0.25
+  mem_limit: 134217728
+  security_opt: ["no-new-privileges:true"]
+
+x-init-script: &init-script
+  type: bind
+  source: "${FILE_INIT_INITIALIZE_SH:?}"
+  target: /initialize.sh
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  proxy:
+    networks: {entry: {}}
+    ports:
+      - {host_ip: 127.0.0.1, published: "${OPS_PORT:?}", target: 8080, protocol: tcp, mode: host}
+      - {host_ip: 127.0.0.1, published: "${AKMATORI_PORT:?}", target: 8081, protocol: tcp, mode: host}
+
+  # 首次建库时有一个只听本地套接字的临时进程，pg_isready 会误报就绪。
+  # 所以用服务名和真口令登录一次应用要用的库。我们自己的现场不建库，保持线上的写法
+  postgres:
+    healthcheck:
+      test: [CMD-SHELL, "PGPASSWORD=\"$$(cat /dbkey/password)\" psql -h postgres -U akmatori -d akmatori -Atc 'select 1' | grep -qx 1"]
+
+  # 网页要从网关读一份工具清单，才能画出工具的设置表单
+  mcp-gateway:
+    networks: {web: {}}
+
+  init-scheduler:
+    <<: *init
+    profiles: [init-scheduler]
+    command: [/bin/sh, /initialize.sh, scheduler]
+    volumes: [*init-script, "pool:/pool", "metrics:/metrics"]
+
+  init-monitoring:
+    <<: *init
+    profiles: [init-monitoring]
+    command: [/bin/sh, /initialize.sh, monitoring]
+    volumes: [*init-script, "grafana-key:/grafana-key"]
+
+  init-operations:
+    <<: *init
+    profiles: [init-operations]
+    command: [/bin/sh, /initialize.sh, operations]
+    volumes: [*init-script, "dbkey:/dbkey", "admin:/admin", "ak-data:/ak", "pg-data:/pg-data:ro"]
+
+  init-proxy:
+    <<: *init
+    profiles: [init-proxy]
+    command: [/bin/sh, /initialize.sh, proxy]
+    volumes: [*init-script, "web-auth:/web-auth"]
+
+networks:
+  # 只有它不是内部网络：要在本机开端口，Docker 需要一条普通网络
+  entry: {}

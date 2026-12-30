@@ -1,0 +1,8 @@
+# MODEL_EGRESS=yes 时才加上：让 Akmatori Agent 能访问外网的模型接口。
+# 其他容器仍然没有外网。
+services:
+  akmatori-agent:
+    networks: {model-egress: {}}
+
+networks:
+  model-egress: {}

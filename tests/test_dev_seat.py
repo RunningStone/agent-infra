@@ -1,0 +1,1468 @@
+"""The development seat from the opening order to the returned machine: the real driver, desk, site service and ledgers,
+with a pretended HTCondor, unit and switch script. One process, a pretended clock, no signals, no subprocess."""
+from tests.runtime_fixture import RUNTIME
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from tests.switch_turns import turning
+
+HERE = RUNTIME / "dev-slot"
+SITE_SLOT = Path(__file__).resolve().parents[1]/"config/dual-host-example/dev-slot"
+CONTROL = Path(os.environ.get("DEV_SLOT_CONTROL", HERE/"control"))
+SITE = Path(os.environ.get("DEV_SLOT_SITE", HERE))
+READY = CONTROL.is_dir() and (SITE/"site").is_dir()
+if READY:
+    sys.path[:0] = [str(HERE/"seat"/d) for d in ("shared", "mac", "nodeb")]+[str(SITE/"site"), str(SITE/"site-eval"), str(CONTROL)]
+    sys.path += [str(SITE.parent/"resident"/d) for d in ("shared", "remote/eval-long/code")]       # nodeb_login, original_entrance
+    import lf_ipc as ipc
+    import lf_seat_ctl as ctl
+    import lf_seat_desk as desk_module
+    import lf_seat_order as law
+    import lf_seat_site as site_module
+    import lf_site_v1
+    from lf_booking_put import PatientStore
+    from lf_channel import Station
+    from lf_control_v1 import Control, initial
+    from lf_eval_facts import SiteSampler
+    from original_entrance import OriginalEntrance
+    import lf_channel, lf_eval_light, lf_eval_pin, lf_site_service
+    from lf_fixed_cores import CORES, POOL, allowed, threads
+    from lf_limits import DROPIN
+    from lf_plan import Allocator
+    from lf_policy import ep_gate
+    from lf_protocol import GEN, GIB, MIB, SLOTS, Refused, Wait, decode, digest, encode, key, native_ad, need, nodeb_limits, projection, valid
+    from lf_site_book import SiteBook
+    from lf_site_client import SiteClient
+    from lf_site_service import EMPTY, Private
+    sys.modules.setdefault("trial_budget", SimpleNamespace(refusal=lambda cpus, memory_mib, *, seat_run=None, own_box=False: None))      # it has its own tests; here there is room
+
+T0 = 1798550000
+
+
+def order(home):
+    return dict(schema="agentinfra.lf-seat-order/1", go="msg_"+"a"*12, rollback_go="msg_"+"b"*12, order_from=T0-1000, order_until=T0+20*86400,
+                script=str(home/"devslot.py"), script_sha256=digest(b"script"), manifest=str(home/"MANIFEST"), manifest_sha256=digest(b"manifest"),
+                home=str(home), env={"LANG": "C.UTF-8"}, network="NARROW", allow=[["127.0.0.1", 18090], ["api.example.org", 443]])
+
+
+class Line:
+    def close(self): pass
+
+
+class Unit:
+    """Unit, holder and switch script in one: what the site sees of them."""
+    def __init__(self, world):
+        self.w, self.identity, self.pid = world, None, 100
+        self.reset()
+
+    @property
+    def identity(self): return self.who
+
+    @identity.setter
+    def identity(self, who):
+        """The kernel's word goes with it: the control group is there and populated exactly as long as the unit lives."""
+        self.who, group = who, self.w.root/"app.slice"/lf_eval_light.UNIT
+        if who:
+            group.mkdir(parents=True, exist_ok=True)
+            (group/"cgroup.events").write_text("populated 1\nfrozen 0\n")
+        elif group.exists():
+            (group/"cgroup.events").unlink()
+            group.rmdir()
+
+    def reset(self):
+        self.state, self.run, self.handle, self.code, self.child, self.terms, self.left = "IDLE", None, None, None, None, 0, []
+
+    def alive(self, identity):
+        return identity is not None and identity == self.identity
+
+    # host
+    def fenced(self): return self.w.stop
+    def boot(self): return "boot-"+str(self.w.boots)
+    def box_main(self): return self.identity
+    def runner_limits(self): return {}
+    def is_operator(self, pid): return True
+    def watcher(self): return dict(pid=77, ticks=1)
+    def confine(self, identity, cores): need(allowed(cores), "cores")
+    def members(self, identity): return self.left
+    def occupancy(self, paths):
+        need([Path(p) for p in paths] == [self.w.root/"workspaces"], "measures another folder")
+        return self.w.disk
+    def memory(self, *a): raise OSError("not measured here")
+    def usage(self, identity, step): return dict(cpu_ms=1, memory_peak_bytes=2, gpu_ms=0, vram_peak_bytes=0)
+
+    def box_start(self):
+        need(self.identity is None, "second unit")
+        self.reset()
+        self.pid += 1
+        self.identity = dict(pid=self.pid, ticks=5)
+        self.w.units += 1
+        self.w.service.box_sock = Line()
+        return self.identity
+
+    def box_stop(self, identity): self.identity = None
+    def box_empty(self, identity, child): return self.identity is None
+
+    def signal_tree(self, identity, name):
+        self.w.log.append("KILL")
+        self.left, self.state, self.code = [], "EXITED", 137 if self.code is None else self.code
+
+    def box_view(self, identity, cores):
+        need(self.alive(identity), "gone")
+        return dict(effective=16*GIB, persistent_sha256=digest(DROPIN), swap=0, quota=800000, period=100000, affinity=threads(cores),
+                    ancestors_ok=True, recreated=True, source_matches=True, all_descendants=True, disk_ok=True)
+
+    # holder
+    def ask(self, op, fds, m):
+        if op == "configure":
+            need(allowed(m["cores"][:4]) and m["cores"] == threads(m["cores"][:4]), "threads")
+            self.state = "READY"
+        elif op == "stage":
+            need(self.state == "READY" and m["argv"][3:] == ["run", "--seat", m["run"]] and m["net"]["mode"] == "NARROW", "stage")
+            self.state, self.run = "STAGED", m["run"]
+        elif op == "wake":
+            need(self.state == "STAGED", "wake twice")
+            self.state, self.handle, self.child = "RUNNING", m["handle"], dict(pid=9, ticks=9)
+            self.w.starts.append(m["run"])
+            seat = json.loads((self.w.root/"seat/view/seat.json").read_text())
+            need(seat["state"] == "OPEN" and seat["seat"] == m["run"] and seat["stop_at"] > self.w.now, "script finds no open seat")
+        elif op == "signal":
+            self.terms += 1
+            self.w.log.append("TERM")
+            if self.w.obeys:
+                self.finish(3)
+        elif op == "quit":
+            self.identity = None
+        return dict(state=self.state, run=self.run, handle=self.handle, exit_code=self.code, child=self.child)
+
+    def finish(self, code, receipt=True):
+        io = self.w.root/"seat/io"
+        if receipt:
+            (io/"drain-receipt.json").write_text(json.dumps(dict(schema="devslot.drain/1", seat=self.run, cut=[])))
+        (io/"summary.json").write_text(json.dumps(dict(schema="devslot.summary/1", seat=self.run, takt=dict(runs=2))))
+        self.state, self.code = "EXITED", code
+
+    def status(self, busy=0):
+        path = self.w.root/"seat/io/status.json"
+        path.write_text(json.dumps(dict(schema="devslot.status/1", running_commands=busy, queued_commands=0, running_steps=0)))
+
+
+if READY:
+    class Service(site_module.SeatService):
+        def read_order(self): return self.w.order
+        def box(self, op, fds=(), **m):
+            if op == "stage":
+                m["net"] = dict(mode=self.order["network"], allow=self.order["allow"])
+            need(self.box_sock is not None, "not connected")
+            return self.w.unit.ask(op, fds, m)
+        def activity(self):
+            got = site_module.small(self.seat/"io/status.json")
+            return (True, False) if got is None or not self.w.fresh else (bool(got[0]["running_commands"]), True)
+        def available_mib(self): return self.w.free_mib
+        def listen(self, name, handler): pass
+
+
+class IO:
+    def __init__(self, world):
+        self.w, self.image, self.exports = world, ep_gate(), {}
+    def verify_binding(self): return True
+    def check_peers(self, proof): return True
+    def waiting(self, c, running): return True
+    def alert(self, where, why): self.w.alerts.append(str(where)+" "+str(why))
+    def export(self, run, tag, value): need(self.exports.setdefault((run, tag), encode(value)) == encode(value), "changed export")
+    def compare_and_reload(self, before, after): self.image = after
+    def gates(self):
+        busy = self.w.native.busy
+        return dict(site="nodeb", generation=GEN, slot=SLOTS["nodeb"], image=digest(self.image), effective=digest(self.image), peer_gates_intact=True,
+                    report=dict(dev_slot=dict(State="Claimed" if busy else "Unclaimed", Activity="Busy" if busy else "Idle")))
+
+
+class Native:
+    """HTCondor and the Mac's transport. Everything the driver sends is counted."""
+    def __init__(self, world):
+        self.w, self.row, self.sent, self.released, self.busy, self.history = world, None, 0, 0, False, None
+
+    def _bind(self, c):
+        g, r = self.w.allocator.authority(c)
+        self.w.site.ask("authority", contract=c, grant=g, reservation=r)
+        return g
+
+    def _approve(self, g):
+        if self.w.desk.current(g) is not True:
+            raise Wait("seat authority missing")
+        self.w.site.ask("approval", observed_at=self.w.now, current=[digest(g)])
+
+    def _prepare(self, c): self._approve(self._bind(c))
+
+    def __call__(self, packet):
+        c = self.w.store.snapshot()["allocations"][packet["key"]["allocation_id"]]["contract"]
+        if self.w.cut:
+            raise TimeoutError("line down")
+        if packet["op"] == "check":
+            self._prepare(c)
+        if packet["op"] == "permit":
+            self._approve(self.w.allocator.authority(c)[0])
+        if packet["op"] == "free":
+            h = self.w.store.snapshot()["allocations"][c["allocation_id"]]["history"]
+            self.w.site.retirement(c, h["history_sha256"], h["manifest_sha256"], h["job"])
+        return decode(self.w.wire(packet["op"], encode(packet)))
+
+    def fence(self, c):
+        if self.w.others:
+            raise Wait("existing queue has priority")
+
+    def revision(self, c):
+        self._prepare(c)
+        return self.w.site.revision(c)
+
+    def arm_status(self, c):
+        self._bind(c)
+        out = self.w.site.arm_status(c)
+        if out.get("never_armed"):
+            self.w.site.ask("discard", run=c["allocation_id"])
+        return out
+
+    def issue(self, c):
+        self.sent += 1
+        self.row = dict(native_ad(c), GlobalJobId="submit@submit#%d.0#%d" % (40+self.sent, T0), ClusterId=40+self.sent, ProcId=0, JobStatus=5,
+                        HoldReasonCode=15, NumJobStarts=0)
+        self.w.fault("issue")
+        return dict(job="%d.0" % (40+self.sent))
+
+    def lookup(self, c):
+        if self.w.cut:
+            raise TimeoutError("line down")
+        if self.history:
+            return dict(source="history", row=self.history)
+        return self.row and dict(source="queue", row=self.row)
+
+    def release(self, c, held, F):
+        self.released += 1
+        self.w.site.change_matcher(c, held, F, ep_gate(), ep_gate(c, held, F))
+        if self.w.matches:
+            self.row = dict(self.row, JobStatus=2, NumJobStarts=1, RemoteHost=c["slot"], JobCurrentStartDate=self.w.now)
+            self.row.pop("HoldReasonCode")
+            self.busy = True
+
+    def close(self, c, running=None):
+        self._bind(c)                                           # a ticket closed before its first check is not known there yet
+        self.w.site.seal_matcher(c, running, ep_gate())
+    def check_owner(self, c, running): need(self.w.site.owner_verified(c, running) is True, "owner")
+    def remove_exception(self, c, r): self.w.log.append("hold-restored")
+    def isolate(self, c, r): self.w.alerts.append("isolate "+str(r.get("alarm")))
+    def alert(self, run, why): self.w.alerts.append(why)
+
+    def retire(self, c, r):
+        self.row, self.busy = None, False
+        return dict(job=r["held"]["GlobalJobId"] if r.get("held") else None, key=key(c), native_ok=r["reason"] == "OK", accepted=r["reason"] == "OK",
+                    starts=1 if r.get("start") else 0, idle=True, transfer_done=True, ended_at=self.w.now, history_sha256=digest("history"),
+                    manifest_sha256=r["exit"]["manifest_sha256"], retention_id="kept")
+
+
+class World:
+    def __init__(self, site_lock=None):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        os.chmod(self.root, 0o700)
+        for d in ("ledger", "service", "stage", "seat", "seat/view", "seat/io", "seat/log", "home", "workspaces", "control", "management", "run/box"):
+            (self.root/d).mkdir(mode=0o700, parents=True)
+        for d in ("site.lock", "service.lock", "control/site.lock", "management/site.lock"):
+            (self.root/d).touch(mode=0o600)
+        (self.root/"home/devslot.py").write_bytes(b"script")
+        (self.root/"home/MANIFEST").write_bytes(b"manifest")
+        self.order = order(self.root/"home")
+        desk_module.ORDER = self.order
+        self.now, self.units, self.boots, self.disk, self.free_mib = T0, 0, 0, 1, 100000
+        self.stop = self.cut = self.others = False
+        self.obeys = self.matches = self.fresh = True
+        self.eval = None                                        # (team-alpha's tickets, the original entrance, their clock) from real folders
+        self.log, self.starts, self.alerts, self.trouble, self.faults = [], [], [], [], set()
+        self.busy_cores, self.promised = set(), set()           # by programs we do not run; to other jobs of ours
+        profiles_path = SITE/"site-authority/site-profiles.json" if (SITE/"site-authority/site-profiles.json").exists() else SITE_SLOT/"site-authority/site-profiles.json"
+        self.profiles = decode(profiles_path.read_bytes())
+        base = dict(kind="runner_base", run="runner-nodeb", contract_sha256="0"*64, slot=None, phase="ACTIVE", cores=[], protected_threads=[],
+                    memory_peak_bytes=6*GIB, memory_seen_bytes=0, devices=[dict(device="8:1", peak_bytes=0, seen_bytes=0)], until=T0+30*86400)
+        ledger = dict(site="nodeb", revision=1, observed_at=T0, booking_sha256="0"*64, route_epoch=1, runner_mode="METERED", entries=[base])
+        self.ledger = PatientStore(self.root/"ledger", site_lock or self.root/"site.lock")     # the very lock of team-alpha, when a test brings it
+        with self.ledger.transaction(initialize=dict(snapshot_v1=ledger, runs={}, admission="MANAGED")):
+            pass
+        with PatientStore(self.root/"service", self.root/"service.lock").transaction(initialize=EMPTY):
+            pass
+        self.store = PatientStore(self.root/"control", self.root/"control/site.lock")
+        with self.store.transaction(initialize=initial()):
+            pass
+        self.management = PatientStore(self.root/"management", self.root/"management/site.lock")
+        with self.management.transaction(initialize={}):
+            pass
+        self.unit, self.native = Unit(self), None
+        desk_module.SWITCH = self.root/"phase.json"
+        self.switch("trial")
+        self.saved = ipc.alive, lf_eval_pin.FILES, lf_site_service.ROOT, lf_channel.ADMIN
+        ipc.alive = self.unit.alive
+        self.gen = self.root/"gen"                              # team-alpha's programs as one release put them on both machines
+        for names in lf_eval_pin.FILES.values():
+            for name in names:
+                (self.gen/name).parent.mkdir(parents=True, exist_ok=True)
+                self.eval_file(name, "this")
+        lf_eval_pin.FILES = {at: {name: digest((self.gen/name).read_bytes()) for name in names} for at, names in lf_eval_pin.FILES.items()}
+        lf_site_service.ROOT, lf_channel.ADMIN = self.gen, self.gen/"supervisor-retry-02"
+        self.native = Native(self)
+        self.io = IO(self)
+        self.site_restart()
+        self.site = SiteClient(self.wire)
+        self.control_restart()
+
+    def close(self):
+        ipc.alive, lf_eval_pin.FILES, lf_site_service.ROOT, lf_channel.ADMIN = self.saved
+        self.temp.cleanup()
+
+    def eval_file(self, name, release):
+        (self.gen/name).write_bytes((release+" release of "+name).encode())
+
+    def fault(self, name):
+        if name in self.faults:
+            self.faults.remove(name)
+            raise TimeoutError(name)
+
+    def clock(self): return self.now
+
+    def wire(self, op, raw):
+        if self.cut:
+            raise TimeoutError("line down")
+        return encode(self.service.manage(decode(raw)))
+
+    def sample(self, ledger):
+        booking = dict(schema="agentinfra.eval-bookings/1", observed_at=self.now, until=self.now+1200, unrealized_memory=0, unrealized_root=0,
+                       unrealized_data=0, unrealized_cores=0, io_ceiling_pct=50, peer_clearance="e00000000")
+        ledger.update(booking_sha256=digest(booking), observed_at=self.now)
+        facts = dict(observed_at=self.now, sample_sha256="1"*64, ledger_sha256=digest(ledger), memory_available=self.free_mib*MIB, swap_free=GIB,
+                     root_used=100*GIB, root_available=400*GIB, data_available=400*GIB, root_device="8:1", data_device="8:2", root_io_pct=1, data_io_pct=1,
+                     idle_cores=[n for n in range(12) if n not in self.busy_cores and not set(threads([n])) & (self.promised or set())],
+                     held_threads=None if self.promised is None else sorted(self.promised), siblings={str(n): [n % 12, n % 12+12] for n in range(24)},
+                     manager_cores=1, peer_clear=True, attribution_verified=True, sources_disjoint=True, coexist_approved=True, all_swap_disabled=True)
+        return booking, facts
+
+    def look(self, ledger):
+        """What the site service really asks: team-alpha's tickets and the original entrance first, then the host."""
+        if self.eval is None:
+            return self.sample(ledger)
+        tickets, original, clock = self.eval
+        return SiteSampler(lambda _: self.sample, SimpleNamespace(facts=0, sibling_set=0), lambda now: {}, tickets, clock, original)(ledger)
+
+    def site_restart(self):
+        Service.w = self
+        self.service = Service(book=SiteBook(self.ledger, self.root/"ledger/dev-occupancy.json", self.clock),
+                               private=Private(PatientStore(self.root/"service", self.root/"service.lock")), profiles=self.profiles, sample=self.look,
+                               io=self.io, host=self.unit, stage=self.root/"stage", workspaces=self.root/"workspaces", admin_socket=self.root/"run/admin/a",
+                               box_socket=self.root/"run/box/b", clock=self.clock, mono=self.clock)
+        self.service.copy = self.root/"phase-copy.json"
+        self.service.reconcile()
+        if self.unit.identity:
+            self.service.box_sock = Line()
+
+    def control_restart(self):
+        self.desk = desk_module.SeatDesk(dict(store=self.store, now=self.clock, profiles=self.profiles), self.site.ask)
+        self.station = Station.__new__(Station)                 # the real offer and its keeping, without a login
+        self.station.__dict__.update(store=self.store, log=self.management, now=self.clock, ask=lambda *a, **k: self.site.ask(*a, **k), i=SimpleNamespace(
+            order=dict(fixed_cores=list(POOL), runner_id=law.RUNNER, route_epoch=1, priority=0)))
+        window = lambda o, g, c: dict(generation=GEN, approved=True, opens=self.now+3, renew_at=self.now+2000, priority=0, active_at=self.now-1000,
+                                      locator_until=T0+20*86400)
+        self.allocator = Allocator(self.store, self.profiles, self.clock, window, self.reserve)
+        self.control = Control(self.store, self.clock, self.desk, self.native, self.native, self.profiles, self.allocator.authority, self.desk.current, desk_module.still)
+
+    def reserve(self, c):
+        if self.others:
+            return None
+        return self.station.reserve_fixed(c)
+
+    # ---- what a person or the driver does
+    def ctl(self, *words):
+        with self.store.transaction() as db:
+            ctl.change(db, list(words), "msg_"+"c"*12, self.now)
+
+    def switch(self, phase="handed-over", version=7, copy=True):
+        """The switch on the Mac, and what NODEB was told of it."""
+        (self.root/"phase.json").write_text(json.dumps(dict(schema="agent-infra.phase/1", phase=phase, allow=[], changed_at=version, go="msg_"+"d"*12 if phase == "handed-over" else None)))
+        if copy:
+            (self.root/"phase-copy.json").write_text(json.dumps(dict(schema="agent-infra.phase-copy/1", phase=phase, version=version, written_at=self.now)))
+
+    def want(self, task="LF-1", seconds=120, version=7):
+        """As the watcher on NODEB asks."""
+        saved = ipc.recv, ipc.send
+        ipc.recv, ipc.send = lambda sock, size: (dict(op="want", task=task, ttl_s=seconds, version=version), []), lambda sock, value: None
+        try:
+            self.service.from_watch(SimpleNamespace(settimeout=lambda s: None), dict(ppid=77))
+        finally:
+            ipc.recv, ipc.send = saved
+
+    def left(self): return ctl.left(self.store.snapshot(), self.now, self.management.snapshot().get("offer_intent"))
+    def rows(self): return self.store.snapshot()["allocations"]
+    def run(self): return next(iter(self.rows()))
+    def last(self): return max(self.rows().values(), key=lambda r: r["queued_at"])
+    def book(self): return self.ledger.read()
+
+    def second(self, n=1, driver=True, script=True):
+        for _ in range(n):
+            self.now += 1
+            if script and self.unit.state == "RUNNING":
+                self.script()
+            try:
+                self.service.tick()
+            except TimeoutError:
+                pass
+            if driver:
+                self.drive()
+
+    drains = True
+
+    def script(self):
+        """The switch script: idle, and it leaves by itself when told to drain and nothing is running."""
+        seat = json.loads((self.root/"seat/view/seat.json").read_text())
+        self.unit.status(self.working)
+        if seat["state"] == "DRAINING" and not self.working and self.drains:
+            self.unit.finish(0)
+
+    working = 0
+
+    def drive(self):
+        try:
+            self.station.maintain(self.desk)                    # the order of lf_runtime.drive_once
+            self.desk.poll()
+            live = [k for k, r in self.rows().items() if r["state"] not in ("RELEASED", "REJECTED")]
+            for run in live:
+                self.control.tick(run)
+            if not live and not self.others:
+                candidate = dict(site="nodeb", runner_id=law.RUNNER, route_epoch=1)
+                got = self.control.peek(candidate, T0+30*86400, T0+30*86400, lambda g: desk_module.allowed(g, self.now))
+                c = got and self.allocator.freeze(*got, candidate)
+                if c:
+                    self.control.submit(c)
+        except (Wait, TimeoutError, OSError) as exc:
+            self.trouble.append((self.now-T0, repr(exc)))
+
+    def until(self, state, most=80, **k):
+        for _ in range(most):
+            if self.rows() and self.last()["state"] == state:
+                return self.last()
+            self.second(**k)
+        raise AssertionError("still %s after %d s; %s" % (self.rows() and {x: self.last().get(x) for x in ("state", "reason", "alarm", "resume")}, most, self.alerts[-5:]+self.trouble[-5:]))
+
+    def jump(self, seconds, step=9):
+        end = self.now+seconds
+        while self.now < end:
+            self.now += min(step, end-self.now)-1
+            self.second()
+
+
+@unittest.skipUnless(READY, "control and site parts are not in this tree yet")
+class Seat(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def opened(self):
+        self.w.ctl("open", "30")
+        return self.w.until("EXECUTING")
+
+    def returned(self, starts=1):
+        w = self.w
+        self.assertEqual([w.starts.count(s) for s in set(w.starts)], [1]*starts)
+        self.assertIsNone(w.unit.identity)
+        self.assertEqual([e["kind"] for e in w.book()["snapshot_v1"]["entries"] if e["phase"] != "RETAINED"], ["runner_base"])
+        self.assertEqual(w.io.image, ep_gate())
+        self.assertEqual({r["state"] for r in w.book()["runs"].values()}, {"FREED"})
+        self.assertEqual(w.store.snapshot()["seat"]["leases"], {})
+
+    def result(self):
+        return json.loads((self.w.root/"stage"/self.w.last()["key"]["allocation_id"]/"body").read_bytes())
+
+    def test_nothing_happens_without_an_order(self):
+        self.w.want()
+        self.w.second(60)
+        self.assertEqual((self.w.rows(), self.w.units, self.w.native.sent), ({}, 0, 0))
+
+    def test_open_by_hand_idle_return_and_no_second_seat(self):
+        w = self.w
+        self.opened()
+        w.second(5)
+        w.working = 1
+        w.jump(3000)
+        self.assertEqual(w.last()["state"], "EXECUTING")
+        w.working = 0
+        w.jump(1750)
+        self.assertEqual(w.last()["state"], "EXECUTING")
+        w.jump(120)
+        r = w.until("RELEASED")
+        self.assertEqual((r["release"]["outcome"], r["release"]["receipt"]["reason"], w.log), ("OK", "OK", ["hold-restored"]))
+        self.assertEqual((self.result()["close"]["reason"], self.result()["receipt_missing"]), ("IDLE", False))
+        self.returned()
+        w.second(100)
+        self.assertEqual((len(w.rows()), w.native.sent, w.native.released, w.units), (1, 1, 1, 1))
+
+    def test_automatic_lane_opens_on_work_only(self):
+        w = self.w
+        w.switch()
+        w.ctl("lane", "SEAT")
+        w.second(40)
+        self.assertEqual(w.rows(), {})
+        w.want()
+        w.until("EXECUTING")
+        w.jump(2020)
+        w.until("RELEASED")
+        w.want("LF-2")
+        w.second(12)
+        self.assertEqual(len(w.rows()), 2)
+        w.until("EXECUTING")
+        self.assertEqual(len(set(w.starts)), 2)
+
+    def test_same_ticket_is_sent_again_with_its_first_times(self):
+        """A reply is lost, the clock goes on, one side restarts: the driver repeats the stored contract, never a recalculated one."""
+        for lost in ("offer", "authority", "approval", "revision", "arm", "bind"):
+            for restart in ("none", "site", "control", "both"):
+                with self.subTest(lost=lost, restart=restart):
+                    w = World()
+                    self.addCleanup(w.close)
+                    real, orders, codes, gone = w.wire, [], [], []
+
+                    def wire(op, raw):
+                        out = real(op, raw)
+                        codes.append(decode(out)["code"])
+                        if op == "authority":
+                            orders.append((w.now, encode(decode(raw)["body"])))
+                        if op == lost and not gone:
+                            gone.append(w.now)
+                            raise TimeoutError("reply lost")
+                        return out
+                    w.wire = w.site.call = wire
+                    w.ctl("open", "30")
+                    for _ in range(60):
+                        if gone:
+                            break
+                        w.second()
+                    self.assertTrue(gone)
+                    if restart in ("site", "both"):
+                        w.site_restart()
+                    if restart in ("control", "both"):
+                        w.control_restart()
+                    w.until("EXECUTING")
+                    if lost != "offer":                         # before the offer is answered there is no contract yet
+                        self.assertGreater(len({at for at, _ in orders}), 1)    # sent in more than one second
+                    self.assertEqual((len({raw for _, raw in orders}), "CONFLICT" in codes, len(w.rows()), len(w.starts)), (1, False, 1, 1))
+
+    # ---- a prepared unit without a ticket
+    def prepared(self):
+        w = self.w
+        return ctl.report(w.store.snapshot(), w.now, w.management.snapshot().get("offer_intent"))["prepared"]
+
+    def before_the_ticket(self, order=("open", "30")):
+        """The unit has started, the ticket is not booked yet: the driver was interrupted right after the offer."""
+        w, submit = self.w, self.w.control.submit
+
+        def interrupted(c):
+            w.control.submit = submit
+            raise TimeoutError("interrupted")
+        w.control.submit = interrupted
+        w.ctl(*order)
+        for _ in range(20):
+            if w.units:
+                break
+            w.second()
+        self.assertEqual((w.units, w.rows(), w.unit.identity is not None), (1, {}, True))
+        self.assertFalse(self.prepared()["returning"])
+
+    def nothing_left(self):
+        w = self.w
+        self.assertEqual((w.unit.identity, w.rows(), w.native.sent, w.management.snapshot(), self.prepared()), (None, {}, 0, {}, None))
+        self.assertIsNone(w.service.private.read()["box"])
+
+    def test_lane_off_gives_back_a_unit_without_a_ticket(self):
+        w = self.w
+        self.before_the_ticket()
+        w.ctl("lane", "OFF")
+        self.assertTrue(self.prepared()["returning"])
+        w.cut = True                                            # NODEB not reachable: still shown, asked again
+        w.second(5)
+        self.assertTrue(self.prepared()["returning"])
+        w.cut = False
+        w.second(3)
+        self.nothing_left()
+        w.ctl("open", "30")                                     # and the next order starts afresh
+        w.until("EXECUTING")
+        self.assertEqual((len(w.rows()), len(w.starts), w.units), (1, 1, 2))
+
+    def test_an_order_that_ran_out_gives_back_the_unit(self):
+        w = self.w
+        self.before_the_ticket()
+        w.others = True                                         # no room to go on until the order is over
+        w.second(20)
+        self.assertEqual((w.units, w.unit.identity is not None, self.prepared()["returning"]), (1, True, False))
+        w.jump(1900)
+        self.nothing_left()
+
+    def test_work_that_went_away_gives_back_the_unit_but_silence_does_not(self):
+        w, submit = self.w, self.w.control.submit
+        w.switch()
+        w.ctl("lane", "SEAT")
+        w.service.wants["LF-1"] = w.now+10**6, 7
+
+        def interrupted(c):
+            raise TimeoutError("interrupted")
+        w.control.submit = interrupted
+        for _ in range(30):
+            if w.units:
+                break
+            w.second()
+        w.second(5)
+        self.assertEqual((w.units, w.unit.identity is not None), (1, True))
+        w.cut = True
+        w.second(15)
+        self.assertFalse(self.prepared()["returning"])
+        w.cut = False
+        w.service.wants.clear()
+        w.second(25)
+        self.nothing_left()
+        w.control.submit = submit
+
+    def test_the_way_back_waits_for_a_unit_without_a_ticket(self):
+        """Prepared for lane SEAT, and the driver broke off before the ticket. NODEB is away, so the way back is not over; then it is."""
+        w = self.w
+        w.switch()
+        w.want()
+        self.before_the_ticket(("lane", "SEAT"))
+        self.assertEqual(w.left(), "")                          # an order stands behind it
+        w.cut = True
+        w.switch("returning", 8)
+        w.ctl("back")
+        w.second(5)
+        self.assertRegex(w.left(), "准备的单元还没收回")
+        w.cut = False
+        w.second(3)
+        self.nothing_left()
+        self.assertEqual(w.left(), "")
+
+    def test_a_unit_from_the_last_hand_over_is_given_back_before_the_next_one_goes_on(self):
+        """Back and handed over again between two rounds of the driver: the unit was prepared under 7, now 10 counts."""
+        w = self.w
+        w.switch()
+        w.want()
+        self.before_the_ticket(("lane", "SEAT"))
+        first, = w.store.snapshot()["plans"].values()
+        w.switch(version=10)
+        w.want(version=10)
+        w.until("EXECUTING")
+        self.assertEqual((w.run() != first["allocation_id"], len(w.rows()), len(w.starts), w.units), (True, 1, 1, 2))
+
+    def test_a_ticket_on_its_way_is_kept(self):
+        """The order stands: neither lost replies nor an interrupted round may cost the unit that was just started."""
+        w = self.w
+        self.before_the_ticket()
+        w.until("EXECUTING")
+        self.assertEqual((w.units, len(w.starts), len(w.rows()), w.management.snapshot()), (1, 1, 1, {}))
+
+    def test_a_dropped_plan_cannot_be_booked_and_a_late_offer_starts_nothing(self):
+        w = self.w
+        self.before_the_ticket()
+        plan, = w.store.snapshot()["plans"].values()
+        w.ctl("lane", "OFF")
+        w.second(2)
+        self.nothing_left()
+        w.ctl("open", "30")
+        w.control.current = lambda g: True
+        with self.assertRaisesRegex(Refused, "plan superseded"):
+            w.control.submit(plan["contract"])
+        with self.assertRaisesRegex(Refused, "spent"):
+            w.site.ask("offer", run=plan["allocation_id"], limits=plan["contract"]["limits"])
+        self.assertEqual((w.units, w.unit.identity), (1, None))
+
+    def test_a_discard_waits_for_the_offer_it_overtakes(self):
+        w = self.w
+        w.service.offering.acquire()
+        done = []
+        t = threading.Thread(target=lambda: done.append(w.site.ask("discard", run="lf-nodeb-overtaken")), daemon=True)
+        t.start()
+        t.join(.2)
+        self.assertEqual(done, [])
+        w.service.offering.release()
+        t.join(5)
+        self.assertEqual(done, [dict(discarded=True)])
+
+    def test_a_recalculated_contract_is_refused(self):
+        """Clock held still: the same paper is accepted at any time, other times under the same number never."""
+        w = self.w
+        self.opened()
+        c = w.last()["contract"]
+        g, r = w.allocator.authority(c)
+        for later in (0, 1, 30):
+            w.now += later
+            self.assertTrue(w.site.ask("authority", contract=c, grant=g, reservation=r)["accepted"])
+        moved = deepcopy(c)
+        for k in ("opens", "cutoff", "hard_until", "return_by"):
+            moved[k] += 1
+        r = dict(r, until=moved["return_by"])
+        moved["reservation_sha256"] = digest(r)
+        with self.assertRaisesRegex(Refused, "CONFLICT"):
+            w.site.ask("authority", contract=moved, grant=g, reservation=r)
+
+    # ---- the switch of the hand-over
+    def by_the_switch(self):
+        self.w.switch()
+        self.w.ctl("lane", "SEAT")
+        self.w.want()
+        return self.w.until("EXECUTING")
+
+    def back(self):
+        """The way back begins while an automatically opened seat is at work. What the script then reads."""
+        self.by_the_switch()
+        self.w.working = 1
+        self.w.second(5)
+        self.w.switch("returning", 8)
+        self.w.ctl("back")
+        self.w.second(12)
+        return self.seen()
+
+    def seen(self): return json.loads((self.w.root/"seat/view/seat.json").read_text())
+
+    def test_the_way_back_takes_no_new_task_and_returns_the_seat_when_the_running_one_has_ended(self):
+        w = self.w
+        first = self.back()
+        self.assertEqual((first["state"], first["reason"], first["accept_until"], first["stop_at"]), ("DRAINING", "BACK", 0, first["opened_at"]+law.LAST_S if first["opened_at"] else 0))
+        w.jump(3000)                                            # longer than the ten minutes of a close
+        w.ctl("back")
+        w.jump(3000)
+        self.assertEqual((w.last()["state"], w.log, self.seen()["stop_at"]), ("EXECUTING", [], first["stop_at"]))
+        self.assertRegex(w.left(), "NodeB 的席位 .* 还没归还（不领新任务，在跑的跑完就还），最晚 .* UTC 停，约还要 [12][0-9][0-9] 分钟")
+        w.working = 0
+        r = w.until("RELEASED", most=60)
+        self.assertEqual((r["release"]["outcome"], w.log, w.left()), ("OK", ["hold-restored"], ""))
+        self.assertIsNone(w.store.snapshot()["seat"]["close"])
+        w.want(version=8)
+        w.second(60)
+        self.assertEqual(len(w.rows()), 1)
+        self.returned()
+
+    def test_an_idle_seat_is_returned_at_once_on_the_way_back(self):
+        w = self.w
+        self.by_the_switch()
+        w.second(5)
+        w.switch("returning", 8)
+        w.ctl("back")
+        self.assertEqual(w.until("RELEASED", most=60)["release"]["outcome"], "OK")
+
+    def test_the_way_back_ends_at_the_last_moment_the_seat_had_anyway(self):
+        w = self.w
+        self.back()
+        w.obeys = True
+        w.jump(law.LAST_S-60)
+        self.assertEqual((w.last()["state"], w.log), ("EXECUTING", []))
+        r = w.until("RELEASED", most=200)
+        self.assertEqual((r["release"]["outcome"], w.log[0]), ("TIMED_OUT", "TERM"))
+
+    def test_the_way_back_neither_shortens_nor_prolongs_a_close_that_is_under_way(self):
+        w = self.w
+        self.by_the_switch()
+        w.working = 1
+        w.jump(law.ACCEPT_S+30)
+        before = self.seen()
+        self.assertEqual((before["state"], before["reason"]), ("DRAINING", "TERM"))
+        w.switch("returning", 8)
+        w.ctl("back")
+        w.jump(60)
+        self.assertEqual({**self.seen(), "at": 0}, {**before, "at": 0})
+
+    def test_close_and_lane_off_by_hand_and_short_memory_still_hurry_the_way_back(self):
+        for hurry, reason in ((lambda w: w.ctl("close"), "OWNER"), (lambda w: w.ctl("lane", "OFF"), "OWNER"), (lambda w: setattr(w, "free_mib", 39000), "MEMORY")):
+            with self.subTest(reason=reason):
+                self.w = World()
+                try:
+                    self.back()
+                    hurry(self.w)
+                    self.w.ctl("back")                          # before the driver has passed the order by hand on
+                    self.w.jump(120)
+                    seat = self.seen()
+                    self.assertEqual((seat["state"], seat["reason"]), ("DRAINING", reason))
+                    self.assertLessEqual(seat["stop_at"]-self.w.now, law.CLOSE_S)
+                    self.w.ctl("back")                          # and once more back: the order by hand stays
+                    self.w.jump(20)
+                    self.assertEqual(self.seen()["stop_at"], seat["stop_at"])
+                    self.assertEqual(self.w.until("RELEASED", most=700)["release"]["outcome"], "CANCELLED")
+                finally:
+                    self.w.close()
+
+    def test_an_offer_that_was_never_taken_ends_with_the_hand_over_it_was_made_in(self):
+        """Made under 7, never submitted; back; handed over again as 10. The number is a new one and the old approval is worth nothing."""
+        w, who = self.w, dict(site="nodeb", runner_id=law.RUNNER, route_epoch=1)
+
+        def ask(version=None):
+            if version:
+                w.want(version=version)
+            w.now += 11
+            code, body = w.desk.peek(who)
+            return body.get("offer")
+
+        def good(offer):
+            return w.desk.current(next(g for g in w.store.snapshot()["grants"].values() if g["run_id"] == offer["run_id"]))
+        w.switch(version=7)
+        w.ctl("lane", "SEAT")
+        first = ask(7)
+        self.assertEqual((ask(7), good(first)), (first, True))              # asked twice: the same one
+        w.switch("returning", 8)
+        w.ctl("back")
+        self.assertEqual((ask(), good(first)), (None, False))
+        w.switch("trial", 9)
+        w.switch(version=10)
+        w.ctl("lane", "SEAT")
+        self.assertFalse(good(first))
+        second = ask(10)
+        self.assertEqual((second["run_id"] != first["run_id"], good(second), good(first)), (True, True, False))
+        w.ctl("open", "30")                                                 # from the switch to an order by hand, and back again
+        third = ask()
+        self.assertEqual((third["run_id"] not in (first["run_id"], second["run_id"]), good(third), good(second)), (True, True, False))
+        self.assertEqual(ask(), third)
+        with w.store.transaction() as db:
+            db["seat"]["hand"] = None
+        fourth = ask(10)
+        self.assertEqual((fourth["run_id"] != third["run_id"], good(fourth), good(third)), (True, True, False))
+        self.assertEqual(w.rows(), {})
+
+    def test_a_close_for_a_ticket_that_was_never_sent_does_not_keep_the_next_seat_shut(self):
+        for words in (("back",), ("close",)):
+            with self.subTest(words=words):
+                w = World()
+                try:
+                    w.switch()
+                    w.ctl("lane", "SEAT")
+                    w.want()
+                    while not w.rows():
+                        w.second(1)
+                    w.switch("returning", 8)
+                    w.ctl(*words)
+                    self.assertIsNotNone(w.store.snapshot()["seat"]["close"])
+                    with w.store.transaction() as db:           # the one way out without a settlement
+                        db["allocations"][w.run()]["state"] = "REJECTED"
+                    w.second(12)
+                    self.assertIsNone(w.store.snapshot()["seat"]["close"])
+                finally:
+                    w.close()
+
+    def test_the_way_back_does_not_touch_what_was_opened_by_hand(self):
+        """Once more back to the trial, while somebody has opened a seat by hand there."""
+        w = self.w
+        w.ctl("open", "30")
+        w.ctl("back")
+        w.second(3)
+        w.ctl("back")                                           # on its way, not entered yet
+        w.until("EXECUTING")
+        w.working = 1
+        w.ctl("back")
+        self.assertEqual(w.left(), "")
+        w.jump(1200)
+        self.assertEqual((w.last()["state"], w.log), ("EXECUTING", []))
+
+    def test_lane_off_and_close_by_hand_still_stop_after_ten_minutes(self):
+        for words in (("close",), ("lane", "OFF")):
+            with self.subTest(words=words):
+                w = World()
+                try:
+                    w.switch()
+                    w.ctl("lane", "SEAT")
+                    w.want()
+                    w.until("EXECUTING")
+                    w.working = 1
+                    w.second(5)
+                    w.ctl(*words)
+                    w.jump(590)
+                    self.assertEqual(w.log, [])
+                    self.assertEqual(w.until("RELEASED")["release"]["outcome"], "CANCELLED")
+                finally:
+                    w.close()
+
+    def test_an_old_request_opens_nothing_in_the_middle_of_the_next_hand_over(self):
+        """The lane says SEAT already, the switch does not say handed over yet; then it does, but the request is from the last time."""
+        w = self.w
+        w.switch(version=5)
+        w.want(version=5)
+        w.switch("trial", 6)
+        w.ctl("lane", "SEAT")
+        w.want(version=5)
+        w.second(60)
+        self.assertEqual(w.rows(), {})
+        w.want(version=5)
+        w.switch(version=7)
+        w.second(60)
+        self.assertEqual((w.rows(), w.service.wants), ({}, {}))
+        w.want(version=7)
+        w.until("EXECUTING")
+
+    def test_the_mac_decides_even_when_nodeb_still_believes_in_the_hand_over(self):
+        """NODEB has not heard of the way back, so it goes on asking under the right version. The switch on the Mac says no."""
+        w = self.w
+        w.switch(version=7)
+        w.ctl("lane", "SEAT")
+        for phase, version in (("returning", 7), ("trial", 7), ("returning", 8)):
+            w.switch(phase, version, copy=False)
+            w.want()
+            w.second(30)
+            self.assertEqual(w.rows(), {})
+        w.switch(version=7, copy=False)
+        w.want()
+        w.until("EXECUTING")
+
+    def test_nodeb_forgets_the_requests_when_it_hears_of_the_way_back(self):
+        w = self.w
+        w.switch()
+        w.want()
+        w.second(1)
+        self.assertEqual(len(w.service.wants), 1)
+        w.switch("returning", 8)
+        w.second(1)
+        self.assertEqual(w.service.wants, {})
+
+    def test_a_ticket_enters_only_under_the_switch_it_was_offered_for(self):
+        for phase, version in (("returning", 8), ("trial", 9), ("handed-over", 10), (None, 0)):
+            with self.subTest(phase=phase):
+                w = World()
+                try:
+                    w.switch()
+                    w.ctl("lane", "SEAT")
+                    w.want()
+                    while not w.rows():
+                        w.second(1)
+                    self.assertEqual(w.starts, [])
+                    w.switch(phase, version, copy=False) if phase else (w.root/"phase.json").write_text("{")
+                    self.assertFalse(w.desk.current(next(iter(w.store.snapshot()["grants"].values()))))
+                    if phase == "returning":
+                        w.ctl("back")
+                        self.assertIn("还没起来，不会再放行", w.left())
+                    w.second(300)
+                    self.assertEqual((w.starts, w.left(), w.store.snapshot()["seat"]["close"]), ([], "", None))
+                finally:
+                    w.close()
+
+    def matching(self):
+        """The intent of a seat: from here on it counts as let go."""
+        return any("release_at" in row for row in self.w.rows().values())
+
+    def offered(self):
+        self.w.switch()
+        self.w.ctl("lane", "SEAT")
+        self.w.want()
+
+    def test_the_switch_turns_right_before_a_seat_is_let_go(self):
+        """After the last of the other looks, before the intent: it is not let go, and leaves without a start."""
+        self.offered()
+        with turning(desk_module.phase_switch, self.w.root/"phase.json", self.matching, inside=False) as seen:
+            for _ in range(120):
+                if not seen:
+                    self.w.second(1)
+        self.assertEqual((seen, self.matching()), ([False], False))
+        self.w.second(300)
+        self.assertEqual((self.w.starts, self.w.left()), ([], ""))
+
+    def test_the_way_back_waits_while_a_seat_is_being_let_go(self):
+        """The intent comes first, so the seat counts as let go: the way back is told of it and waits until it is returned."""
+        self.offered()
+        with turning(desk_module.phase_switch, self.w.root/"phase.json", self.matching, inside=True) as seen:
+            for _ in range(120):
+                if not seen:
+                    self.w.second(1)
+        self.assertEqual((seen, json.loads((self.w.root/"phase.json").read_text())["phase"]), ([True], "returning"))
+        self.w.ctl("back")
+        self.assertNotEqual(self.w.left(), "")
+        self.w.second(300)
+        self.assertEqual(self.w.left(), "")
+
+    def test_a_running_seat_never_asks_the_switch(self):
+        w = self.w
+        self.by_the_switch()
+        w.working = 1
+        (w.root/"phase.json").write_text("{")
+        w.jump(1200)
+        self.assertEqual((w.last()["state"], w.log), ("EXECUTING", []))
+
+    def test_close_waits_for_running_work(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.second(5)
+        w.ctl("close")
+        w.jump(300)
+        seat = json.loads((w.root/"seat/view/seat.json").read_text())
+        self.assertEqual((seat["state"], seat["reason"], seat["accept_until"], w.log), ("DRAINING", "OWNER", 0, []))
+        w.working = 0
+        r = w.until("RELEASED")
+        self.assertEqual((r["release"]["outcome"], w.log), ("OK", ["hold-restored"]))
+        self.returned()
+
+    def test_close_stops_after_ten_minutes(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.second(5)
+        at = w.now
+        w.ctl("close")
+        w.jump(590)
+        self.assertEqual(w.log, [])
+        r = w.until("RELEASED")
+        self.assertEqual((w.log, r["release"]["outcome"], r["release"]["receipt"]["exit_code"]), (["TERM", "hold-restored"], "CANCELLED", 3))
+        self.assertTrue(600 <= r["release"]["receipt"]["ended_at"]-at <= 625)
+        self.returned()
+
+    def test_deaf_script_is_killed(self):
+        w = self.w
+        w.obeys = False
+        self.opened()
+        w.working = 1
+        w.ctl("close")
+        w.jump(605)
+        r = w.until("RELEASED")
+        self.assertEqual(w.log[:2], ["TERM", "KILL"])
+        self.assertTrue(self.result()["receipt_missing"])
+        self.assertTrue([a for a in w.alerts if "回执缺失" in a])
+        self.returned()
+
+    def test_gives_way_when_nodeb_runs_short(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.free_mib = 39000
+        w.second(50)
+        w.free_mib = 50000
+        w.second(2)
+        w.free_mib = 39000
+        w.second(50)
+        self.assertIsNone(w.service.private.read()["seat"]["close"])
+        w.second(15)
+        self.assertEqual(w.service.private.read()["seat"]["close"]["reason"], "MEMORY")
+        w.jump(560)
+        self.assertEqual(w.log, [])
+        r = w.until("RELEASED")
+        self.assertEqual((w.log[0], r["release"]["outcome"]), ("TERM", "CANCELLED"))
+        self.returned()
+
+    def test_stops_within_a_minute_when_nodeb_is_nearly_out(self):
+        w = self.w
+        close = lambda: w.service.private.read()["seat"]["close"]
+        self.opened()
+        w.working = 1
+        w.free_mib = 39000
+        w.second(65)
+        slow = close()
+        self.assertEqual((slow["reason"], slow["stop_at"]-slow["at"]), ("MEMORY", 600))
+        w.free_mib = 24000
+        w.second(50)
+        w.free_mib = 24576                                      # not below the lower floor: its minute starts again
+        w.second(2)
+        w.free_mib = 24000
+        w.second(50)
+        self.assertEqual((close(), w.log), (slow, []))
+        w.second(15)
+        self.assertTrue(110 < close()["stop_at"]-slow["at"] < 180)
+        self.assertEqual(w.log[0], "TERM")                      # the script first, so the tasks can still save
+        r = w.until("RELEASED")
+        self.assertNotIn("KILL", w.log)
+        self.assertEqual((r["release"]["outcome"], self.result()["receipt_missing"]), ("CANCELLED", False))
+        self.returned()
+
+    def test_five_hours_end(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.jump(14390)
+        self.assertIsNone(w.service.private.read()["seat"]["close"])
+        w.jump(20)
+        self.assertEqual(w.service.private.read()["seat"]["close"]["reason"], "TERM")
+        w.jump(3250)
+        self.assertEqual(w.log, [])
+        r = w.until("RELEASED")
+        self.assertEqual((w.log[0], r["release"]["outcome"]), ("TERM", "TIMED_OUT"))
+        self.returned()
+
+    def due_while_short(self, free):
+        """The stop time has come and memory is short in the same second: the stop must still go out."""
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.jump(14410)
+        close = w.service.private.read()["seat"]["close"]
+        self.assertEqual(close["reason"], "TERM")
+        w.service.low = {40960: close["at"], 24576: close["at"]} if free < 24576 else {40960: close["at"]}
+        w.jump(close["stop_at"]-w.now-2)
+        self.assertEqual(w.log, [])
+        w.free_mib = free
+        w.second(4)
+        self.assertEqual(w.log[0], "TERM")
+        w.until("RELEASED")
+        self.returned()
+
+    def test_due_stop_goes_out_below_the_first_floor(self): self.due_while_short(39000)
+    def test_due_stop_goes_out_below_the_second_floor(self): self.due_while_short(24000)
+
+    def test_not_opened_without_room(self):
+        for change in (dict(free_mib=57000), dict(busy_cores={5, 6, 7, 8, 9}), dict(others=True)):
+            with self.subTest(change):
+                w = World()
+                try:
+                    vars(w).update(change)
+                    w.ctl("open", "5")
+                    w.second(400)
+                    self.assertEqual((w.starts, w.native.sent), ([], 0))
+                    vars(w).update(free_mib=100000, busy_cores=set(), others=False)
+                    w.second(100)
+                    self.assertEqual(w.starts, [])              # the order ran out meanwhile
+                    w.ctl("open", "5")
+                    w.until("EXECUTING", most=200)
+                finally:
+                    w.close()
+
+    # ---- which four cores
+    def follows(self, yes=True):
+        """team-alpha's program on this machine follows a seat to any cores of the pool."""
+        p = mock.patch.object(lf_eval_light, "FOLLOWS_POOL", yes, create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def places(self):
+        """The same four cores everywhere: contract, ledger, the file team-alpha reads, the view for the script."""
+        w, run = self.w, self.w.run()
+        r = w.allocator.authority(w.last()["contract"])[1]
+        row, = [e for e in w.book()["snapshot_v1"]["entries"] if e["kind"] == "lf_dev"]
+        job, = json.loads((w.root/"ledger/dev-occupancy.json").read_text())["jobs"]
+        seat = json.loads((w.root/"seat/view/seat.json").read_text())
+        self.assertEqual((job["run"], seat["seat"]), (run, run))
+        self.assertEqual([r["cores"]]*2, [row["cores"], seat["cores"]])
+        self.assertEqual([threads(r["cores"])]*3, [sorted(r["cores"]+r["protected_threads"]), job["threads"], seat["threads"]])
+        return r["cores"]
+
+    def test_first_choice_when_all_are_free(self):
+        self.follows()
+        self.opened()
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_other_cores_of_the_pool_when_some_are_busy(self):
+        self.follows()
+        self.w.busy_cores = {2, 5}
+        self.opened()
+        self.assertEqual(self.places(), [0, 4, 6, 7])
+        self.w.busy_cores = {0, 4, 6, 7}                        # its own work: the choice stays for the whole ticket
+        self.w.site_restart()
+        self.w.second(30)
+        self.assertEqual((self.places(), self.w.last()["state"]), ([0, 4, 6, 7], "EXECUTING"))
+        self.w.ctl("close")
+        self.w.until("RELEASED")
+        self.returned()
+
+    def booked(self):
+        """A seat whose cores are written down and which has not started yet."""
+        self.follows()
+        self.w.ctl("open", "5")
+        for _ in range(60):
+            self.w.second()
+            if any(e["kind"] == "lf_dev" for e in self.w.book()["snapshot_v1"]["entries"]):
+                break
+        self.assertEqual([(e["phase"], e["cores"]) for e in self.w.book()["snapshot_v1"]["entries"] if e["kind"] == "lf_dev"], [("RESERVED", list(CORES))])
+        self.assertEqual(self.w.starts, [])
+
+    def test_a_booked_seat_starts_although_other_programs_touch_its_cores(self):
+        self.booked()
+        self.w.busy_cores = set(CORES)
+        self.w.until("EXECUTING", most=60)
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_a_booked_seat_does_not_start_on_cores_of_another_job_of_ours(self):
+        for promised in ({2}, {17}, None):                      # a core, the sibling of one, and not known
+            with self.subTest(promised):
+                self.setUp()
+                self.booked()
+                first, self.w.promised = self.w.run(), promised
+                self.w.second(120)
+                self.assertNotIn(first, self.w.starts)          # a later ticket may take other cores
+                for run in self.w.starts:
+                    self.assertNotIn(2 if promised == {2} else 5, self.w.store.snapshot()["authority"][run]["reservation"]["cores"])
+                if promised is None:
+                    self.assertEqual(self.w.starts, [])
+
+    def test_registrations_that_cannot_be_listed_open_no_seat(self):
+        """The folder can be entered and its lock be read, only listing is refused: that is not an empty folder."""
+        self.follows()
+        folder, row = self.w.root/"commitments", self.w.root/"commitments/a.json"
+        folder.mkdir()
+        (folder/".admission.lock").touch(mode=0o600)
+        row.write_text(json.dumps(dict(phase="running", lanes=1, reserved_gib=16, reserved_bytes=16*GIB, cpus="5,17", assigned_cpus=[5], excluded_siblings=[17])))
+        row.chmod(0o600)
+        self.w.eval = SimpleNamespace(rows=lambda now: ([], dict(memory=0, root=0, data=0, cores=0)), promised=set()), OriginalEntrance(folder), self.w.clock
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o700))
+        folder.chmod(0o300)
+        self.w.ctl("open", "5")
+        self.w.second(30)
+        self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+        folder.chmod(0o700)
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), [0, 2, 4, 6])           # read again: everything but the registered core
+
+    def test_registrations_that_cannot_be_listed_stop_permit_and_enter(self):
+        """The seat is booked already. Each of the two last looks at the registrations is spoiled once."""
+        for step, reached in enumerate(("BOUND", "PERMITTED"), 1):
+            with self.subTest(reached):
+                self.setUp()
+                folder, seen, real = self.w.root/"commitments", [], lf_site_v1.reserve
+                folder.mkdir()
+                self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
+                (folder/".admission.lock").touch(mode=0o600)
+                self.w.eval = SimpleNamespace(rows=lambda now: ([], dict(memory=0, root=0, data=0, cores=0)), promised=set()), OriginalEntrance(folder), self.w.clock
+
+                def reserve(ledger, c, res, sample, clock, existing=False, **more):
+                    if existing:
+                        seen.append(c["allocation_id"])
+                        if len(seen) == step:
+                            folder.chmod(0o300)
+                    return real(ledger, c, res, sample, clock, existing, **more)
+                with mock.patch.object(lf_site_v1, "reserve", reserve):
+                    self.booked()
+                    states = set()
+                    for _ in range(120):
+                        self.w.second()
+                        states.update(r["state"] for r in self.w.book()["runs"].values())
+                    self.assertGreaterEqual(len(seen), step)
+                    self.assertEqual((self.w.starts, "PERMITTED" in states, "CONSUMED" in states), ([], reached == "PERMITTED", False))
+                    folder.chmod(0o700)
+                    self.w.until("EXECUTING", most=400)
+
+    def test_an_empty_folder_of_registrations_is_empty(self):
+        folder = self.w.root/"commitments"
+        folder.mkdir()
+        (folder/".admission.lock").touch(mode=0o600)
+        self.w.eval = SimpleNamespace(rows=lambda now: ([], dict(memory=0, root=0, data=0, cores=0)), promised=set()), OriginalEntrance(folder), self.w.clock
+        self.w.ctl("open", "5")
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_waits_with_fewer_than_four_and_never_takes_one_three_ten_or_eleven(self):
+        self.follows()
+        self.w.busy_cores = {5, 6, 7, 8, 9}
+        self.w.ctl("open", "5")
+        self.w.second(30)
+        self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+        self.w.busy_cores = {5, 6, 7, 8}
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), [0, 2, 4, 9])
+
+    def test_an_older_eval_program_opens_no_seat(self):
+        """An team-alpha program that does not follow the pool keeps off other cores than these: no seat at all, not even on idle ones."""
+        for told in (None, False):
+            with self.subTest(told):
+                self.follows(told)
+                self.assertEqual(lf_site_service.seat_pool(), ())
+                self.w.ctl("open", "5")
+                self.w.second(30)
+                self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+        self.follows()
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_half_installed_or_half_way_back_opens_no_seat(self):
+        """Forward the files arrive one after the other, back they leave one after the other. As long as one of them is of the other
+        release, or not there, there is no seat; then nobody can sit on cores team-alpha does not keep off."""
+        self.follows()
+        names = list(lf_eval_pin.FILES["nodeb"])
+        self.assertEqual(names[:3], ["eval-long/code/lf_eval_light.py", "eval-long/code/lf_fixed_cores.py", "eval-long/code/site_pool.py"])
+        for name in names:
+            self.w.eval_file(name, "last")
+        for name in names:                                      # lf_eval_light first, as in the case team-alpha described
+            self.assertEqual(lf_site_service.seat_pool(), (), name)
+            self.w.eval_file(name, "this")
+        self.assertEqual(lf_site_service.seat_pool(), POOL)
+        for name in names:
+            with self.subTest(back=name):
+                self.w.eval_file(name, "last")
+                self.assertEqual(lf_site_service.seat_pool(), ())
+                (self.w.gen/name).unlink()
+                self.assertEqual(lf_site_service.seat_pool(), ())
+                self.w.eval_file(name, "this")
+        self.w.eval_file(names[2], "last")                      # lf_eval_light new, site_pool old
+        self.w.ctl("open", "5")
+        self.w.second(30)
+        self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+        self.w.eval_file(names[2], "this")
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_going_back_between_the_choice_and_the_ticket_stops_that_seat(self):
+        self.follows()
+        w, real = self.w, self.w.service.c_offer
+
+        def offered(*a):
+            out = real(*a)
+            w.eval_file("eval-long/code/site_pool.py", "last")
+            return out
+        w.service.c_offer, w.busy_cores = offered, {7}
+        w.ctl("open", "5")
+        w.second(60)
+        self.assertEqual(w.starts, [])
+        self.assertFalse(any(e["kind"] == "lf_dev" and e["phase"] == "ACTIVE" for e in w.book()["snapshot_v1"]["entries"]))
+
+    def test_no_seat_while_the_mac_has_other_eval_programs(self):
+        self.follows()
+        for name in lf_eval_pin.FILES["mac"]:
+            with self.subTest(name):
+                self.w.eval_file(name, "last")
+                self.w.ctl("open", "5")
+                self.w.second(20)
+                self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+                self.assertIn(name, str(self.w.trouble[-1]))
+                self.w.eval_file(name, "this")
+        self.w.until("EXECUTING", most=200)
+        self.assertEqual(self.places(), list(CORES))
+
+    def test_chosen_cores_that_get_busy_before_the_start_are_chosen_again(self):
+        self.follows()
+        w, real = self.w, self.w.service.c_offer
+
+        def offered(*a):
+            out = real(*a)
+            w.busy_cores, w.service.c_offer = {5}, real
+            return out
+        w.service.c_offer = offered
+        w.ctl("open", "30")
+        w.until("EXECUTING", most=400)
+        self.assertEqual((self.w.last()["contract"]["allocation_id"] in w.starts, len(w.starts)), (True, 1))
+        r = w.allocator.authority(w.last()["contract"])[1]
+        self.assertEqual(r["cores"], [0, 2, 4, 6])
+
+    def test_both_sides_restart_while_open(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        for _ in range(3):
+            w.second(20, driver=False)
+            w.site_restart()
+            w.control_restart()
+            w.second(5)
+        self.assertEqual((w.last()["state"], w.units, w.log, len(w.starts)), ("EXECUTING", 1, [], 1))
+        w.working = 0
+        w.ctl("close")
+        w.until("RELEASED")
+        self.returned()
+
+    def test_restart_at_every_second_of_the_opening(self):
+        for at in range(1, 16):
+            for lost in ("site", "control", "answer"):
+                with self.subTest(at=at, lost=lost):
+                    w = World()
+                    try:
+                        w.ctl("open", "30")
+                        if lost == "answer":
+                            w.faults.add("issue")
+                        w.second(at)
+                        if lost == "site":
+                            w.site_restart()
+                        elif lost == "control":
+                            w.control_restart()
+                        w.until("EXECUTING", most=400)
+                        self.assertEqual(len(w.starts), len(set(w.starts)))
+                        self.assertEqual(w.starts.count(w.last()["key"]["allocation_id"]), 1)
+                        self.assertEqual(w.native.sent, sum(1 for r in w.rows().values() if "send_intent" in r))
+                    finally:
+                        w.close()
+
+    def test_controller_gone_stops_the_seat(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        w.cut = True
+        w.second(50)
+        self.assertEqual(w.log, [])
+        w.second(40)
+        self.assertEqual(w.log[0], "TERM")
+        w.cut = False
+        r = w.until("RELEASED")
+        self.assertEqual(r["release"]["outcome"], "DISCONNECTED")
+        self.returned()
+        self.assertIsNone(w.store.snapshot()["seat"]["hand"])
+
+    def test_never_matched_ticket_starts_nothing(self):
+        w = self.w
+        w.matches = False
+        w.ctl("open", "3")
+        w.until("RELEASED", most=200)
+        self.assertEqual((w.starts, w.unit.identity), ([], None))
+        self.assertEqual(w.rows()[w.run()]["release"]["outcome"], "EXPIRED")
+
+    def test_close_before_the_start(self):
+        w = self.w
+        w.ctl("open", "30")
+        w.second(3)
+        self.assertEqual(w.starts, [])
+        w.ctl("close")
+        w.second(200)
+        self.assertEqual((w.starts, w.unit.identity), ([], None))
+        self.assertIn(w.last()["state"], ("RELEASED", "REJECTED"))
+
+    def test_stale_status_never_counts_as_idle(self):
+        w = self.w
+        self.opened()
+        w.fresh = False
+        w.jump(4000)
+        self.assertEqual(w.last()["state"], "EXECUTING")
+        self.assertTrue([a for a in w.alerts if "status.json" in a])
+
+    def test_order_file(self):
+        path = self.w.root/"home/order.json"
+        path.write_bytes(encode(self.w.order))
+        self.assertEqual(law.load(path, digest(self.w.order)), self.w.order)
+        with self.assertRaises(ValueError):
+            law.load(path, "0"*64)
+        self.assertTrue(law.sealed(self.w.order))
+        (self.w.root/"home/devslot.py").write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            law.sealed(self.w.order)
+
+
+class Relay(unittest.TestCase):
+    """The only way out of a seat: loopback on both sides here."""
+    def test_bytes_both_ways_and_half_close(self):
+        import socket
+        import threading
+        sys.path[:0] = [str(HERE/"seat/nodeb"), str(HERE/"site")]
+        import lf_seat_holder
+        try:
+            server, front = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("no sockets in this sandbox")
+
+        def serve():
+            c, _ = server.accept()
+            with c:
+                data = b""
+                while True:
+                    part = c.recv(65536)
+                    if not part:
+                        break
+                    data += part
+                c.sendall(b"got "+data)
+        threading.Thread(target=serve, daemon=True).start()
+        lf_seat_holder.relay([(front, server.getsockname())], wait=lambda *_: None)
+        with socket.create_connection(front.getsockname(), 5) as s:
+            s.settimeout(5)
+            s.sendall(b"x"*300000)
+            s.shutdown(socket.SHUT_WR)                          # the end of the request passes through, the answer still comes
+            back = b""
+            while True:
+                part = s.recv(65536)
+                if not part:
+                    break
+                back += part
+        server.close()
+        self.assertEqual(back, b"got "+b"x"*300000)
+        self.assertEqual(lf_seat_holder.hosts([["127.0.0.1", 18090], ["api.example.org", 443]]),
+                         [("127.0.0.1", 18090, "127.0.0.1"), ("127.0.1.2", 443, "api.example.org")])
+
+
+if __name__ == "__main__":
+    unittest.main()

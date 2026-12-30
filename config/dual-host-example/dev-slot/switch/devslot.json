@@ -1,0 +1,54 @@
+{
+ "platform": "127.0.0.1:18090",
+ "gate_port": 18190,
+ "run": "~/devslot-runtime/devslot/run",
+ "seat": "/run/agent-infra-seat",
+ "seat_unit": "dev-seat.service",
+ "providers": ["claude", "codex"],
+ "takt": {
+  "source": "https://github.com/crmne/takt/releases/download/v0.4.4/takt_0.4.4_linux_amd64.tar.gz",
+  "archive": "sha256:a77eb4613853601700f331aea947b6317b16eeab744141133852640c2ad11e83",
+  "program": "~/devslot-runtime/devslot/takt-0.4.4/takt",
+  "digest": "sha256:f1d802512e391dade1a8c83337adc2248d7871b25000d97d8bc096c3dc3a26b4"
+ },
+ "runner": {
+  "program": "~/devslot-runtime/devslot/runner/task-runner",
+  "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "from": "~/Library/Application Support/@@COMPUTE@@/runners/task-runner",
+  "bootstrap_token_env": "@@RUNNER_BOOTSTRAP_ENV@@",
+  "must_know": "TASK_RUNNER_EXTERNAL_LOGIN_REFRESH",
+  "name": "node-b-takt-development",
+  "state": "~/devslot-runtime/state/takt-development/runner.json",
+  "workspace": "~/devslot-runtime/workspaces-takt-development",
+  "mounts": [
+   "~/devslot-runtime/devslot/runner/task-runner",
+   "~/devslot-runtime/devslot/switch/devslot_run.py",
+   "~/devslot-runtime/devslot/switch/agent",
+   "~/devslot-runtime/bin",
+   "~/devslot-runtime/mirrors/repo.git",
+   "/run/systemd/resolve/stub-resolv.conf"
+  ],
+  "environment": {
+   "PATH": "~/devslot-runtime/bin:~/.local/bin:/usr/local/bin:/usr/bin:/bin",
+   "CLAUDE_CONFIG_DIR": "~/devslot-runtime/state/takt-development/auth/claude",
+   "CODEX_HOME": "~/devslot-runtime/state/takt-development/auth/codex",
+   "TASK_RUNNER_AUTH_DIR": "~/devslot-runtime/state/takt-development/auth",
+   "TASK_RUNNER_BINARY": "~/devslot-runtime/devslot/runner/task-runner",
+   "TASK_RUNNER_EXTERNAL_LOGIN_REFRESH": "1"
+  }
+ },
+ "trial": {"request_mib": 2048, "request_cores": 2, "memory_mib": 6144, "cores": 4, "seconds": 3600, "pids": 1024},
+ "reserve_mib": 2048,
+ "alone": {
+  "memory_mib": 16384,
+  "threads": [0, 2, 4, 5, 12, 14, 16, 17],
+  "slots": 3,
+  "idle_s": 1800,
+  "seconds": 18000,
+  "drain_s": 600,
+  "last_claim_s": 3600,
+  "host_free_mib": 40960
+ },
+ "seat_cli": "~/.agent-infra-resident/resident-example-v1/dev-site/code/lf_seat_cli.py",
+ "phase": {"copy": "~/.agent-infra-resident/resident-example-v1/phase-copy.json", "seconds": 900}
+}

@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent Infra remote development slot site service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IBS %h/.agent-infra-resident/resident-example-v1/dev-site/code/lf_site_service.py
+Restart=on-failure

@@ -1,0 +1,56 @@
+{
+ "schema": "agent-infra.job/1",
+ "team": "team-alpha",
+ "requester": "orca_session_id:example-team-alpha",
+ "key": "ALPHA#101",
+ "run": "example-20261230T000000Z",
+ "authority": {
+  "request_ref": "e10000",
+  "business_ref": "e10001",
+  "not_before": 1798548767,
+  "not_after": 1798584827
+ },
+ "priority": 0,
+ "command": [
+  "python3",
+  "-IBS",
+  "/job/in/main.py",
+  "--out",
+  "/job/out/result.json"
+ ],
+ "variables": {
+  "OMP_NUM_THREADS": "1"
+ },
+ "environment": "linux-python3",
+ "inputs": [
+  {
+   "path": "main.py",
+   "bytes": 120,
+   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+   "at": "Mac",
+   "source": "/srv/agent-infra/inputs/main.py"
+  }
+ ],
+ "outputs": [
+  {
+   "path": "result.json",
+   "required": true,
+   "max_bytes": 1048576,
+   "return": true
+  }
+ ],
+ "resources": {
+  "cpus": 1,
+  "memory_mib": 2048,
+  "disk_mib": 1024,
+  "minutes": 10
+ },
+ "node": "NODEB",
+ "retention": {
+  "policy": "after_days",
+  "days": 7,
+  "starts_at": "terminal-and-last-write"
+ },
+ "finish_by": 1798556027,
+ "not_submitted_elsewhere": true
+}
