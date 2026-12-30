@@ -121,6 +121,8 @@ if __name__ == "__main__":
         if (home/"broken").exists() and sys.argv[1] == "site": raise SystemExit("STOP: site service is not active")
         unit.touch()
     if sys.argv[1] == "site":
+        if (home/"seat-reload-pending").exists() and sys.argv[2:] != ["--allow-seat-reload"]:
+            raise SystemExit("STOP: lf-dev-seat.service needs a reload")
         (here/"lf_site_pin.py").write_text("ORDER = 'new'\\n")
 '''
 SWITCH = '''import hashlib, sys
@@ -738,6 +740,49 @@ class Both(Station):
                                         "supervisor on old", "driver on old", "worker on old", "unlocked"])
         self.assert_as_before()
         self.assertEqual(self.run_it("apply")[0], 0)                            # and once more, with the same backup
+
+    def test_seat_unit_is_packaged_installed_and_restored_with_a_reload_notice(self):
+        name = "lf-dev-seat.service"
+        target = self.home / ".config/systemd/user" / name
+        target.parent.mkdir(parents=True)
+        old, new = b"[Service]\nCPUAffinity=7 8\n", (ROOT / "config/dual-host-example/dev-slot/seat/units/dev-seat.service").read_bytes()
+        files.put(target, old, "0644")
+        row = dict(place="dev-site-units", path=name, host="nodeb", target=str(target), mode="0644")
+        before, after = ({"files": [dict(row, sha256=files.digest(content))], "tag": tag, "commit": "c" * 40}
+                         for content, tag in ((old, "v1.0.0"), (new, "v1.0.1")))
+        diff = hotfix.compare(before, after)["nodeb"]
+        self.assertEqual([(r["service"], r["inplace"]) for r in diff], [(hotfix.SITE, False)])
+        for other_place, other_file in (("lf-site-units", "lf-site.service"), ("dev-site-units", name + ".d/90-agentinfra-lf-limits.conf")):
+            with self.assertRaisesRegex(files.Refused, other_place):
+                hotfix.compare(before, dict(after, files=[dict(after["files"][0], place=other_place, path=other_file)]))
+
+        source, package = self.home / "render", self.home / "generated"
+        (source / "dev-site-units").mkdir(parents=True)
+        (source / "dev-site-units" / name).write_bytes(new)
+        hotfix.write_half(package, "nodeb", diff, source, before["tag"], after)
+        packaged = package / "nodeb"
+        unit_row, = files.load(packaged)["rows"]
+        self.assertEqual(files.payload(packaged, unit_row), new)
+        self.assertEqual(files.check(packaged), 1)
+
+        remote = files.load(self.far_half)
+        remote["rows"].append(unit_row)
+        (self.far_half / "table.json").write_text(json.dumps(remote))
+        shutil.copy(packaged / "files" / unit_row["file"], self.far_half / "files")
+        (self.home / "seat-reload-pending").touch()
+        code, said = self.run_it("check")
+        self.assertEqual((code, said[-1], target.read_bytes()), (0, "可以装 v1.0.1，什么都没动", old))
+
+        notice = "NODEB 请核对 NeedDaemonReload，若为 yes，手工重载用户级 systemd 后才能开位"
+        code, said = self.run_it("apply")
+        self.assertEqual((code, said[-1], files.seen(target)), (0, "两端都装好了 v1.0.1。" + notice, (unit_row["new"], "0644")), said)
+        self.assertTrue((self.store / files.DONE).exists())
+        self.assert_as_before("v1.0.1")
+        code, said = self.run_it("back")
+        self.assertEqual((code, said[-1], files.seen(target)), (0, "两端都已退回 v1.0.0。" + notice, (unit_row["old"], "0644")), said)
+        self.assertFalse((self.store / files.DONE).exists())
+        self.assert_as_before()
+        self.assertNotIn("unexpected", "\n".join(self.calls()))
 
     def test_work_in_progress(self):
         for busy, touched in (([True], False), ([False, True], False), ([False, False, True], True)):

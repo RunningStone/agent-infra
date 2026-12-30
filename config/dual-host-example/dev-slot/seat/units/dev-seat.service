@@ -7,6 +7,5 @@ Delegate=yes
 MemoryMax=16G
 MemorySwapMax=0
 CPUQuota=800%
-CPUAffinity=5 7 8 10 17 19 20 22
 TasksMax=2048
 ExecStart=/usr/bin/python3 -IBS %h/.agent-infra-resident/resident-example-v1/dev-site/code/lf_seat_holder.py

@@ -3,6 +3,7 @@ with a pretended HTCondor, unit and switch script. One process, a pretended cloc
 from tests.runtime_fixture import RUNTIME
 import json
 import os
+import runpy
 import sys
 import tempfile
 import threading
@@ -22,6 +23,7 @@ READY = CONTROL.is_dir() and (SITE/"site").is_dir()
 if READY:
     sys.path[:0] = [str(HERE/"seat"/d) for d in ("shared", "mac", "nodeb")]+[str(SITE/"site"), str(SITE/"site-eval"), str(CONTROL)]
     sys.path += [str(SITE.parent/"resident"/d) for d in ("shared", "remote/eval-long/code")]       # nodeb_login, original_entrance
+    import lf_booking_v1
     import lf_ipc as ipc
     import lf_seat_ctl as ctl
     import lf_seat_desk as desk_module
@@ -79,6 +81,7 @@ class Unit:
 
     def reset(self):
         self.state, self.run, self.handle, self.code, self.child, self.terms, self.left = "IDLE", None, None, None, None, 0, []
+        self.cores = None
 
     def alive(self, identity):
         return identity is not None and identity == self.identity
@@ -123,7 +126,7 @@ class Unit:
     def ask(self, op, fds, m):
         if op == "configure":
             need(allowed(m["cores"][:4]) and m["cores"] == threads(m["cores"][:4]), "threads")
-            self.state = "READY"
+            self.state, self.cores = "READY", m["cores"]
         elif op == "stage":
             need(self.state == "READY" and m["argv"][3:] == ["run", "--seat", m["run"]] and m["net"]["mode"] == "NARROW", "stage")
             self.state, self.run = "STAGED", m["run"]
@@ -140,7 +143,7 @@ class Unit:
                 self.finish(3)
         elif op == "quit":
             self.identity = None
-        return dict(state=self.state, run=self.run, handle=self.handle, exit_code=self.code, child=self.child)
+        return dict(state=self.state, run=self.run, handle=self.handle, cores=self.cores, exit_code=self.code, child=self.child)
 
     def finish(self, code, receipt=True):
         io = self.w.root/"seat/io"
@@ -239,6 +242,12 @@ class Native:
     def lookup(self, c):
         if self.w.cut:
             raise TimeoutError("line down")
+        if self.w.deaf:
+            raise Wait("scheduler did not answer: timeout")
+        if self.row and self.row["JobStatus"] == 2 and self.w.leaves and self.w.now >= self.row["JobCurrentStartDate"]+31:      # nobody claimed it
+            row = dict(self.row, JobStatus=4, LastRemoteHost=c["slot"], CompletionDate=self.w.now, ExitCode=65, ExitBySignal=False)
+            row.pop("RemoteHost")
+            self.row, self.history, self.busy = None, row, False
         if self.history:
             return dict(source="history", row=self.history)
         return self.row and dict(source="queue", row=self.row)
@@ -280,7 +289,7 @@ class World:
         self.order = order(self.root/"home")
         desk_module.ORDER = self.order
         self.now, self.units, self.boots, self.disk, self.free_mib = T0, 0, 0, 1, 100000
-        self.stop = self.cut = self.others = False
+        self.stop = self.cut = self.others = self.deaf = self.leaves = False
         self.obeys = self.matches = self.fresh = True
         self.eval = None                                        # (team-alpha's tickets, the original entrance, their clock) from real folders
         self.log, self.starts, self.alerts, self.trouble, self.faults = [], [], [], [], set()
@@ -345,9 +354,12 @@ class World:
         facts = dict(observed_at=self.now, sample_sha256="1"*64, ledger_sha256=digest(ledger), memory_available=self.free_mib*MIB, swap_free=GIB,
                      root_used=100*GIB, root_available=400*GIB, data_available=400*GIB, root_device="8:1", data_device="8:2", root_io_pct=1, data_io_pct=1,
                      idle_cores=[n for n in range(12) if n not in self.busy_cores and not set(threads([n])) & (self.promised or set())],
-                     held_threads=None if self.promised is None else sorted(self.promised), siblings={str(n): [n % 12, n % 12+12] for n in range(24)},
-                     manager_cores=1, peer_clear=True, attribution_verified=True, sources_disjoint=True, coexist_approved=True, all_swap_disabled=True)
-        return booking, facts
+                     held_threads=None if self.promised is None else sorted(self.promised))
+        said = dict.fromkeys("peer_clear attribution_verified sources_disjoint coexist_approved all_swap_disabled".split(), True)
+        # The real sampler does the rest, so a core that is busy this second is told to the program just as NODEB tells it.
+        with mock.patch.object(lf_booking_v1, "sample_parallel", lambda *_: (booking, facts)):
+            return lf_booking_v1.StationSampler(SimpleNamespace(sibling_set=lambda n: {n % 12, n % 12+12}), None, lambda book, _, seen: dict(
+                said, at=self.now, sample_sha256=digest(seen), ledger_sha256=digest(book), measured={}), 0)(ledger)
 
     def look(self, ledger):
         """What the site service really asks: team-alpha's tickets and the original entrance first, then the host."""
@@ -1145,6 +1157,45 @@ class Seat(unittest.TestCase):
         self.opened()
         self.assertEqual(self.places(), list(CORES))
 
+    def test_reload_pending_waits_before_the_ticket_and_the_same_offer_opens_afterwards(self):
+        import lf_site_host
+        w = self.w
+        host = lf_site_host.Host(w.root, w.root/"workspaces", digest(b"seat"))
+        row = dict(LoadState="loaded", ActiveState="inactive", NeedDaemonReload="yes")
+        fake_start = w.unit.box_start
+        w.ctl("open", "10")
+        with mock.patch.object(w.unit, "box_start", host.box_start), \
+                mock.patch.object(host, "main", side_effect=lambda _: (w.unit.identity, row)), \
+                mock.patch.object(host, "sweep_tmp") as sweep, mock.patch.object(lf_site_host, "show", return_value=row), \
+                mock.patch.object(lf_site_host, "systemctl", side_effect=lambda *_a, **_kw: fake_start()) as systemctl:
+            w.second(8)
+            self.assertEqual(len(w.trouble), 8)
+            self.assertTrue(all("Wait(" in text and "user systemd reload" in text for _, text in w.trouble), w.trouble)
+            offer = w.management.snapshot()["offer_intent"]
+            self.assertEqual((w.rows(), w.book()["runs"], w.native.sent, w.units), ({}, {}, 0, 0))
+            systemctl.assert_not_called()
+            sweep.assert_not_called()
+
+            row["NeedDaemonReload"] = "no"
+            w.until("EXECUTING")
+            self.assertEqual((w.run(), w.starts, w.units), (offer, [offer], 1))
+            systemctl.assert_called_once_with("start", host.box, timeout=15)
+
+    def test_unconfirmed_affinity_closes_the_empty_holder_before_accepting_a_ticket(self):
+        w, ask = self.w, self.w.unit.ask
+        run, limits = "lf-seat-not-yet", self.w.profiles["nodeb"]["limits"]
+
+        def unconfirmed(op, fds, message):
+            view = ask(op, fds, message)
+            return dict(view, cores=view["cores"][:-1]) if op == "configure" else view
+
+        with mock.patch.object(w.unit, "ask", unconfirmed):
+            with self.assertRaisesRegex(Refused, "did not bind"):
+                w.site.ask("offer", run=run, limits=limits)
+        private = w.service.private.read()
+        self.assertEqual((w.unit.identity, private["box"], private["offers"], w.book()["runs"], w.starts), (None, None, {}, {}, []))
+        self.assertEqual(w.site.ask("offer", run=run, limits=limits)["cores"], list(CORES))
+
     def test_other_cores_of_the_pool_when_some_are_busy(self):
         self.follows()
         self.w.busy_cores = {2, 5}
@@ -1334,6 +1385,186 @@ class Seat(unittest.TestCase):
         self.assertEqual((self.w.last()["contract"]["allocation_id"] in w.starts, len(w.starts)), (True, 1))
         r = w.allocator.authority(w.last()["contract"])[1]
         self.assertEqual(r["cores"], [0, 2, 4, 6])
+
+    def test_a_chosen_core_that_is_busy_for_a_moment_at_the_booking_is_waited_for(self):
+        """30 December 2026: core 2 was busy in the second of the booking, the site answered with an error and the ticket was stuck for good."""
+        self.follows()
+        w, real, tries = self.w, self.w.service.c_offer, []
+
+        def offered(*a):
+            out = real(*a)
+            w.busy_cores, w.service.c_offer = {out["cores"][1]}, real
+            return out
+        w.service.c_offer = offered
+        w.ctl("open", "10")
+        for _ in range(60):
+            w.second()
+            if w.rows():
+                tries.append((w.last()["state"], w.last().get("alarm")))
+                if len(tries) == 5:
+                    w.busy_cores = set()
+                if w.last()["state"] == "EXECUTING":
+                    break
+        self.assertEqual(tries[:5], [("PENDING", None)]*5)
+        self.assertEqual((tries[-1], len(w.rows()), len(w.starts), self.places()), (("EXECUTING", None), 1, 1, list(CORES)))
+
+    def test_a_ticket_stuck_at_the_booking_is_put_back_by_hand_and_ends_unbooked(self):
+        retry = runpy.run_path(str(HERE.parent/"recovery/seat_ticket_retry.py"))
+        self.follows()
+        w, real = self.w, self.w.service.manage
+        w.service.manage = lambda q: dict(q, code="DENIED", body=dict(why="KeyError")) if q.get("op") == "arm" else real(q)
+        w.ctl("open", "3")
+        w.until("RECONCILE")
+        w.service.manage = real
+        w.second(60)
+        self.assertEqual(w.last()["state"], "RECONCILE")        # nobody but a person
+        self.assertIn("开位令还有效", retry["refusal"](w.store.snapshot(), w.now))
+        w.second(130)
+        self.assertIsNone(retry["refusal"](w.store.snapshot(), w.now))
+        for change in (dict(armed_revision=3), dict(send_intent=1), dict(lease={"a": 1}), dict(resume="HELD")):
+            db = w.store.snapshot()
+            next(iter(db["allocations"].values())).update(change)
+            self.assertIn("不归这里管", retry["refusal"](db, w.now))
+        with w.store.transaction() as db:
+            retry["put_back"](db, w.now, "msg_"+"c"*12)
+        w.until("REJECTED", most=20)
+        self.assertEqual((w.starts, w.unit.identity, [e for e in w.book()["snapshot_v1"]["entries"] if e["kind"] == "lf_dev"]), ([], None, []))
+        w.ctl("open", "5")
+        for _ in range(100):
+            w.second()
+            if w.last()["state"] == "EXECUTING":
+                break
+        r = w.allocator.authority(w.last()["contract"])[1]
+        self.assertEqual((w.last()["state"], len(w.rows()), w.starts, r["cores"]), ("EXECUTING", 2, [w.last()["key"]["allocation_id"]], list(CORES)))
+
+    def released(self, w, after, minutes="3", state="MATCHING"):
+        """Up to the release. From then on the scheduler does as told."""
+        real = w.native.release
+        def release(*a):
+            real(*a)
+            after()
+        w.leaves, w.native.release = True, release
+        w.ctl("open", minutes)
+        r = w.until(state, most=30)
+        w.native.release = real
+        return r
+
+    def test_the_scheduler_is_silent_for_a_while_during_the_opening(self):
+        for quiet in (5, 12):                                   # it still starts in time
+            with self.subTest(quiet=quiet):
+                w = World()
+                self.addCleanup(w.close)
+                self.released(w, lambda: setattr(w, "deaf", True))
+                w.second(quiet)
+                self.assertEqual(w.last()["state"], "MATCHING")
+                w.deaf = False
+                w.until("EXECUTING", most=20)
+                self.assertEqual((len(w.rows()), w.native.sent, w.native.released), (1, 1, 1))
+
+    def test_a_start_nobody_saw_is_returned_and_the_seat_opens_again(self):
+        for quiet in (32, 40, 70, 200):
+            with self.subTest(quiet=quiet):
+                w = World()
+                self.addCleanup(w.close)
+                self.released(w, lambda: setattr(w, "deaf", True), "20")
+                w.second(quiet)
+                first = w.last()["key"]["allocation_id"]
+                self.assertIn(w.last()["state"], ("MATCHING", "DRAINING"))
+                self.assertEqual(bool([a for a in w.alerts if "no answer for two minutes" in a]), quiet == 200)
+                w.deaf = False
+                for _ in range(20):
+                    if w.rows()[first]["state"] == "RELEASED":
+                        break
+                    w.second()
+                r = w.rows()[first]
+                self.assertEqual((r["state"], r["release"]["outcome"] in ("EMPTY", "EXPIRED"), r["start"]-r["release_at"] < 45, w.starts), ("RELEASED", True, True, []))
+                w.native.history = None
+                for _ in range(200):
+                    w.second()
+                    if w.last()["state"] == "EXECUTING":
+                        break
+                self.assertEqual((w.last()["state"], len(w.rows()), len(w.starts)), ("EXECUTING", 2, 1))
+
+    def test_a_running_seat_outlives_a_silent_scheduler_for_a_while_only(self):
+        w = self.w
+        self.opened()
+        w.working = 1
+        for quiet in (20, 45):
+            w.deaf = True
+            w.second(quiet)
+            w.deaf = False
+            w.second(5)
+            self.assertEqual((w.last()["state"], w.log, w.units), ("EXECUTING", [], 1))
+        self.assertTrue([a for a in w.alerts if "lost observer" in a])
+        w.deaf = True                                           # for good: NODEB ends it by its own watch, and it is returned once the scheduler speaks
+        w.second(50)
+        self.assertEqual(w.log, [])
+        w.second(100)
+        self.assertEqual(w.log[0], "TERM")
+        self.assertNotEqual(w.last()["state"], "RECONCILE")
+        w.deaf = False
+        r = w.until("RELEASED")
+        self.assertEqual(r["release"]["outcome"], "DISCONNECTED")
+        self.returned()
+
+    def test_only_silence_is_asked_again(self):
+        import lf_control_v1, lf_resident
+        said = {}
+        native = lf_resident.Native.__new__(lf_resident.Native)
+        native.client = SimpleNamespace(binding=1, inspect=lambda: 1, p=dict(submit_id="x", schedd_address_sha256="0"*64), command=lambda argv, data: encode(said))
+        native.base = SimpleNamespace(program=lambda c, peers: b"")
+        with mock.patch.object(lf_resident, "scope", lambda c: {}):
+            for error in ("timeout", "TimeoutExpired", "native-exit-1", "ambiguous-long-row"):
+                said.update(ok=False, error=error)
+                for op in ("lookup", "fetch"):
+                    with self.assertRaisesRegex(Wait, "scheduler did not answer"):
+                        native._op({}, op)
+            for error in ("duplicate-long-row", "long-scope-drift", "KeyError"):
+                said.update(ok=False, error=error)
+                with self.assertRaisesRegex(Refused, error):
+                    native._op({}, "lookup")
+        quiet = type("NativeReadTimeout", (ValueError,), {})("native query timeout")
+        self.assertEqual([lf_control_v1.unread(p) for p in (quiet, Refused("timeout"), TimeoutError(), Wait("x"), Refused("native signature"), KeyError("2"))],
+                         [True, True, True, True, False, False])
+
+    def test_retry_queries_the_selected_submit_container_and_refuses_a_queued_job(self):
+        retry = runpy.run_path(str(HERE.parent/"recovery/seat_ticket_retry.py"))
+        values = dict(DOCKER_BIN="/example/docker", DOCKER_CONTEXT="offline", SUBMIT_CONTAINER="example-submit")
+        db = dict(allocations={"x": dict(state="RECONCILE", resume="MATCHING", key=dict(allocation_id="x"))})
+        with mock.patch("subprocess.run", side_effect=[SimpleNamespace(stdout=b"[]"), SimpleNamespace(stdout=b"[{}]"),
+                                                      SimpleNamespace(stdout=b"[{}]"), SimpleNamespace(stdout=b"[{}]")]) as run:
+            self.assertEqual(retry["asked"](db, values), {})
+            self.assertIsNone(retry["asked"](db, values))
+        for call, command in zip(run.call_args_list, ["condor_q", "condor_history"] * 2):
+            self.assertEqual(call.args[0][:6], ["/example/docker", "--context", "offline", "exec", "example-submit", command])
+
+    def test_a_ticket_whose_start_was_never_seen_is_put_back_by_hand(self):
+        retry = runpy.run_path(str(HERE.parent/"recovery/seat_ticket_retry.py"))
+        w = self.w
+        real = w.native.lookup
+        self.released(w, lambda: setattr(w.native, "lookup", mock.Mock(side_effect=Refused("unconfirmed native observation"))), state="RECONCILE")
+        w.second(2)
+        r = w.last()
+        self.assertEqual((w.last()["state"], w.last()["why"]), ("RECONCILE", "unconfirmed native observation"))
+        w.native.lookup = real
+        w.second(60)
+        ended = dict(real(r["contract"])["row"])
+        self.assertIn("一分半", retry["refusal"](w.store.snapshot(), w.now, ended))
+        w.second(40)
+        self.assertIn("开位令还有效", retry["refusal"](w.store.snapshot(), w.now, ended))
+        w.second(120)
+        self.assertIsNone(retry["refusal"](w.store.snapshot(), w.now, ended))
+        for wrong in (None, dict(ended, NumJobStarts=2), dict(ended, ExitCode=0), dict(ended, JobStatus=3), dict(ended, GlobalJobId="submit@submit#9.0#1"),
+                      dict(ended, LastRemoteHost="slot2@legacy-nodeb"), dict(ended, JobCurrentStartDate=r["release_at"]+45)):
+            self.assertIn("证明不了", retry["refusal"](w.store.snapshot(), w.now, wrong))
+        db = w.store.snapshot()
+        next(iter(db["allocations"].values())).update(lease={"a": 1})
+        self.assertIn("不归这里管", retry["refusal"](db, w.now, ended))
+        with w.store.transaction() as db:
+            retry["put_back"](db, w.now, "msg_"+"c"*12, ended)
+        r = w.until("RELEASED", most=20)
+        self.assertEqual((r["release"]["outcome"], r["start"], w.starts, w.unit.identity), ("EMPTY", ended["JobCurrentStartDate"], [], None))
+        self.returned(0)
 
     def test_both_sides_restart_while_open(self):
         w = self.w

@@ -13,6 +13,10 @@ STUCK = "远端节点上这些短票说不清起没起跑。找人看过，再�
 DONE = "installed"          # in the folder of the remote host's backup, once everything of that machine is through
 
 
+def changes_seat_unit(rows):
+    return any(row.get("seat_unit") is True and row["service"] == "site" for row in rows)
+
+
 class Refused(ValueError):
     pass
 

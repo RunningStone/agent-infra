@@ -138,7 +138,7 @@ class ScanTest(unittest.TestCase):
                 self.assertEqual(self.kinds(line), set())
 
     def test_output_never_contains_the_secret(self):
-        with tempfile.TemporaryDirectory(dir=scan.ROOT) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "acceptance.log"
             path.write_text(SAMPLES["口令"], encoding="utf-8")
             found = scan.scan(scan.tree_files([folder]))
@@ -160,7 +160,7 @@ class ScanTest(unittest.TestCase):
 
 class CommandTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=scan.ROOT)
+        folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.terms = self.folder / "terms.txt"
@@ -228,7 +228,9 @@ class CommandTest(unittest.TestCase):
             load.assert_not_called()
 
     def test_no_exceptions_with_external_artifact_directories(self):
-        with tempfile.TemporaryDirectory() as external:
+        # 清空环境后仍用测试启动时可写的临时目录，产物与模拟 HOME 分开。
+        self.assertTrue({"TMPDIR", "TEMP", "TMP"}.isdisjoint(os.environ))
+        with tempfile.TemporaryDirectory(dir=self.folder.parent) as external:
             smoke_out = Path(external) / "smoke-out"
             render_out = Path(external) / "render-out"
             (smoke_out / "logs").mkdir(parents=True)

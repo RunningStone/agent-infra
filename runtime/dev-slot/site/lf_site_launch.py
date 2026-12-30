@@ -102,7 +102,7 @@ def assemble():
                     attribution_verified=True, sources_disjoint=o["eval_peaks_excluded_from_booking"], coexist_approved=True,
                     all_swap_disabled=o["eval_programs_disable_swap"], measured={})
     site_json = long_resources.SYSTEM_SITE/"site.json"
-    sample = SiteSampler(lambda resources: StationSampler(resources, Path("/data"), attributed, 1), long_resources,
+    sample = SiteSampler(lambda resources: StationSampler(resources, Path("/data"), attributed, 0), long_resources,
                          lambda now: booking(site_json, now), facts, clock, OriginalEntrance(ORIGINAL))
     order.loaded()
     return dict(order=order, host=host, ep=ep, book=book, sample=sample, alert=alert, stage=LANE/"stage", gate=ROOT/"nodeb/lf-dev-admission", results=ROOT/"a2-ep-export")

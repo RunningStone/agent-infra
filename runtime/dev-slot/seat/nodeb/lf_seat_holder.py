@@ -104,6 +104,8 @@ class Seat(box.Holder):
         if self.state != "IDLE" or len(set(m["cores"])) != len(m["cores"]) or len(m["cores"]) != m["count"]:
             raise ValueError("already configured")
         wide = threads_of(m["cores"])
+        if wide != sorted(m["cores"]):
+            raise ValueError("ticket does not match the CPU thread topology")
         os.sched_setaffinity(0, wide)
         if os.sched_getaffinity(0) != set(wide):
             raise ValueError("threads not granted")
@@ -111,7 +113,7 @@ class Seat(box.Holder):
             self.unit = split_group()
         except OSError as exc:
             raise ValueError("control group: "+str(exc)) from exc
-        self.cores, self.state = sorted(m["cores"]), "READY"
+        self.cores, self.state = wide, "READY"
 
     def stage(self, m, fds):
         net = m["net"]
@@ -130,16 +132,14 @@ class Seat(box.Holder):
             except OSError as exc:                              # into the script's own error log
                 os.write(own[2], ("seat view: "+str(exc)+"\n").encode())
                 raise
-        box.own_pids = enter
-        try:
+        with ours, theirs:
+            box.own_pids = enter
             super().wake(m, fds)
-        finally:
-            theirs.close()
-        if box.LINUX and self.net["mode"] == "NARROW":
-            ours.settimeout(10)
-            self.listeners = ipc.recv(ours, 4096, 16)[1]
-            self.start_relay()
-        ours.close()
+            theirs.close()                                    # the child is now the only sender
+            if box.LINUX and self.net["mode"] == "NARROW":
+                ours.settimeout(10)
+                self.listeners = ipc.recv(ours, 4096, 16)[1]
+                self.start_relay()
 
     def enter_view(self, own, theirs, ours):
         """In the forked child, before the script. Returns only in the process that becomes the script."""

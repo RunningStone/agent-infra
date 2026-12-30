@@ -170,9 +170,9 @@ class RemoteSite:
         return self.backup_parent / ("backup-" + self.doc["to"])
 
 
-def tool(site_cfg, verb):
+def tool(site_cfg, verb, *args):
     done = subprocess.run(
-        ["/usr/bin/python3", "-IBS", str(site_cfg.place), verb],
+        ["/usr/bin/python3", "-IBS", str(site_cfg.place), verb, *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
     )
     print(done.stdout.decode(errors="replace").strip()[-600:], flush=True)
@@ -299,7 +299,8 @@ def apply(site_cfg):
     swap(site_cfg, change)
     together(site_cfg)
     if has("site"):
-        tool(site_cfg, "site")                                       # writes the two sealed papers from what is installed now, then starts it
+        args = ("--allow-seat-reload",) if files.changes_seat_unit(table()["rows"]) else ()
+        tool(site_cfg, "site", *args)                               # writes the two sealed papers from what is installed now, then starts it
         tool(site_cfg, "site-verify")
         files.steps("站点服务", "登记已重写，已拉起，核对过")
     watch_again(site_cfg)

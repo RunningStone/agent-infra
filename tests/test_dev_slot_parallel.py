@@ -746,7 +746,7 @@ class SharedCapacity(unittest.TestCase):
     def facts(self, path):
         return dict(root_device="1:1", data_device="1:1", root_available=400*self.G, data_available=400*self.G,
                     root_used=200*self.G, root_io_pct=1, data_io_pct=2, memory_available=self.mem, swap_free=self.G,
-                    observed_at=self.now, manager_cores=1, peer_clear=True, attribution_verified=True,
+                    observed_at=self.now, manager_cores=0, peer_clear=True, attribution_verified=True,
                     all_swap_disabled=True, coexist_approved=True, sources_disjoint=True, idle_cores=[n for n in range(12) if n not in self.busy],
                     siblings={str(n):sorted(self.siblings(n)) for n in range(24)})
 
@@ -1201,9 +1201,9 @@ class SharedCapacity(unittest.TestCase):
         self.refused_offer("memory after reservations")
         self.mem += 1
         self.assertEqual(len(self.offer()["cores"]), 4)
-        self.busy = {1,3,8,9}                                   # six allocatable are idle: four for the seat, two for the ticket, none for the host (10,11 ignored)
+        self.busy = {1,3,7,8,9}                                 # five are idle: four for the seat, one for a ticket that needs two (10, 11 do not count)
         self.refused_offer("other CPU reservations")
-        self.busy.remove(1)
+        self.busy.remove(7)                                     # six: four and two. The host has 10 and 11
         self.assertEqual(self.offer()["cores"], [0,2,4,5])
         self.now += 301                                         # it can no longer start: its share is free
         self.booking.update(observed_at=self.now, until=self.now+900)
@@ -1218,15 +1218,13 @@ class SharedCapacity(unittest.TestCase):
         self.mem = base+(4096<<20)+self.HOUSE-1
         self.refused_offer("memory after reservations")
         self.mem += 1
-        self.busy = {8}
-        # Idle and not named in 0-9: 2, 4, 5, 6, 7 (10, 11 excluded). Four for the seat, one for the host. Its own four are not asked for a second time.
+        self.busy = {7,8}
+        # Idle and not named in 0-9: 2, 4, 5, 6. Just the four for the seat, the host has 10 and 11. Its own four are not asked for a second time.
         offer = self.offer()
         self.assertEqual(offer["cores"], [2,4,5,6])
-        self.busy.add(7)
-        self.refused_offer("other CPU reservations")
         self.busy.add(2)
         self.refused_offer("not enough free cores")
-        self.busy = {8}
+        self.busy = {8}                                         # a long ticket still asks for one more than its own
         self.take(offer)
         self.seat(existing=True)
         self.assertEqual(self.long_gaps()["gaps"], [])          # and beside the seat it still starts on the cores it was signed for
@@ -1341,6 +1339,19 @@ class SharedCapacity(unittest.TestCase):
             self.assertFalse(peer_usage.measure(subjects*2,lambda:None)[1])
         with patch.object(peer_usage, "reading", side_effect=[((1,2),3),((1,3),3)]):
             self.assertFalse(peer_usage.measure(subjects,lambda:None)[1])
+
+    def test_the_last_four_of_ten_are_enough_for_a_seat(self):
+        """30 December: two jobs of the original entrance had six cores of 0-9, and the other four were free."""
+        self.mem = 200*self.G
+        taken = {1,3,6,7,8,9}
+        self.busy, self.held = taken|{0}, {n+more for n in taken for more in (0,12)}
+        self.refused_offer("not enough free cores")             # three are not
+        self.busy = taken
+        offer = self.offer()
+        self.assertEqual(offer["cores"], [0,2,4,5])
+        self.take(offer)
+        self.busy = set(range(12))                              # what floats about on its cores later is no reason to wait
+        self.seat(existing=True)
 
     def test_ten_and_eleven_stay_unallocated_and_original_on_them_does_not_fail(self):
         import lf_site_service, long_resources

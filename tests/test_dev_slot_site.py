@@ -274,7 +274,7 @@ class Sampler(unittest.TestCase):
         class LaneSampler:
             promised = {0, 12}
             def rows(self, now): return [], dict(memory=0, root=0, data=0, cores=0)
-        facts = lambda: dict(idle_cores=list(range(12)), siblings={str(n): [n, n+12] for n in range(12)}, manager_cores=1, memory_available=1, root_available=1,
+        facts = lambda: dict(idle_cores=list(range(12)), siblings={str(n): [n, n+12] for n in range(12)}, manager_cores=0, memory_available=1, root_available=1,
                              data_available=1, root_used=1, root_device="a", data_device="a")
         s = SiteSampler(lambda r: lambda ledger: ({}, facts()), type("R", (), dict(facts=0, sibling_set=0)), lambda now: {}, LaneSampler(), lambda: self.NOW, self.read)
         self.put(phase="running", lanes=1, reserved_gib=10, cpus="5,17", assigned_cpus=[5], excluded_siblings=[17])

@@ -6,6 +6,7 @@
  "hosts": {
   "nodeb": "nodeb"
  },
+ "seat_unit_place": "dev-site-units",
  "places": {
   "monitor07": {
    "files": {

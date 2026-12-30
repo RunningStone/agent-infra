@@ -12,7 +12,7 @@ from lf_fixed_cores import UNIT, threads
 from lf_limits import cgroup_view
 from lf_memory import read_sample
 from lf_policy import GATE
-from lf_protocol import MIB, SLOTS, Refused, decode, digest, fields, need, valid
+from lf_protocol import MIB, SLOTS, Refused, Wait, decode, digest, fields, need, valid
 
 RUNNER = "@@REMOTE_RUNNER_SERVICE@@"
 OUTSIDE = (RUNNER, "devslot", "lf-dev")                          # programs of these units may not use the managed entry
@@ -79,7 +79,10 @@ class Host:
 
     def box_start(self):
         row = show(self.box)
-        need(row["LoadState"] == "loaded" and row["ActiveState"] in ("inactive", "failed") and row["NeedDaemonReload"] == "no", "execution unit not ready")
+        need(row["LoadState"] == "loaded" and row["ActiveState"] in ("inactive", "failed"), "execution unit not ready")
+        if row["NeedDaemonReload"] == "yes":
+            raise Wait(self.box + " is waiting for the @@REMOTE_NODE@@ user systemd reload")
+        need(row["NeedDaemonReload"] == "no", "execution unit not ready")
         self.sweep_tmp()
         if row["ActiveState"] == "failed":
             systemctl("reset-failed", self.box)

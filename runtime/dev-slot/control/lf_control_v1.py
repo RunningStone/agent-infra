@@ -1,13 +1,15 @@
 """A single resident driver. Run each native mutation under the existing queue lock.
 All fresh wire reads go through authenticated clients. This module never executes a payload.
 """
+import re
 import subprocess
 from lf_protocol import (check_contract, check_lease, digest, encode, key, native_ad, need, fields, valid,
-                         request, response, same, verify_native, projection, isint, SHA, Refused, Wait)
+                         request, response, same, verify_native, projection, isint, SHA, Wait)
 
 NEW = {"PENDING","ARMED","HELD"}
 TERMINAL = {"RELEASED","REJECTED"}
 UNCERTAIN = (TimeoutError, ConnectionError, OSError, subprocess.SubprocessError)
+UNREAD = re.compile("timeout|native query timeout|native-exit-[0-9]+|native command failed")
 
 
 def initial():
@@ -32,6 +34,19 @@ def distinct(left,right):
         ("task_id","task_attempt"),("run_id","node_id","action","node_attempt","execution_generation")))
 
 
+def unread(problem):
+    """No answer, or none in time. That says nothing about the job, so it is asked again, within the ticket's own limits."""
+    if isinstance(problem,(*UNCERTAIN,Wait)):
+        return True
+    # Those who ask the scheduler and Docker for us have ValueErrors of their own.
+    return isinstance(problem,ValueError) and UNREAD.fullmatch(str(problem)) is not None
+
+
+def deaf(problem):
+    """Of those: the other side said nothing at all. A plain Wait is an answer."""
+    return not isinstance(problem,Wait) or str(problem).startswith("scheduler did not answer")
+
+
 def call(target, op, k, body, event, allow=()):
     packet=request(op,k,body,event)
     code,result=response(packet,target(packet))
@@ -52,6 +67,7 @@ class Control:
     def __init__(self, store, clock, application, site, native, cfg, authority, current, still):
         self.store,self.now,self.a,self.s,self.n=store,clock,application,site,native
         self.cfg,self.authority,self.current,self.still=cfg,authority,current,still
+        self.quiet={}                                           # since when each ticket's questions go unanswered
 
     def peek(self, candidate, site_until, service_until, source):
         first=request("peek",None,candidate,["peek",candidate,self.now()])
@@ -251,7 +267,9 @@ class Control:
             need(same(row.get("numjobstarts",0),0),"requeued")
             raise Wait("awaiting original release")
         if obs["source"]!="queue" or row["jobstatus"]!=2:
-            self.patch(r,state="DRAINING",reason="FAILED")
+            # It may have waited its thirty seconds and ended while the scheduler gave us no answer.
+            missed=r["state"]=="MATCHING" and obs["source"]=="history" and row["jobstatus"]==4
+            self.patch(r,state="DRAINING",reason="EMPTY" if missed else "FAILED")
             return
         running=verify_native(c,row,r["held"]["GlobalJobId"],release=F)
         observed=self.now()
@@ -317,6 +335,18 @@ class Control:
         if self.store.read()["routes"][c["site"]]!=dict(mode="MANAGED",epoch=c["route_epoch"]):
             raise Wait("route no longer eligible")
 
+    def _missed_start(self,r):
+        """The job started, but every look at it since the release went unanswered. Its own row still says when."""
+        c,F=r["contract"],r["release_at"]
+        obs=self.n.lookup(c)
+        row=projection(obs["row"]) if obs else {}
+        T=row.get("jobcurrentstartdate")
+        if not T:
+            return
+        need(row.get("globaljobid")==r["held"]["GlobalJobId"] and fields(row,projection(native_ad(c))) and same(row["numjobstarts"],1)
+             and c["slot"] in (row.get("remotehost"),row.get("lastremotehost")) and isint(T,F,min(F+44,self.now())),"other execution")
+        self.patch(r,start=T)
+
     def _drain(self,r):
         c,k=r["contract"],r["key"]
         if not r.get("closed"):
@@ -347,6 +377,8 @@ class Control:
             self.patch(r,exit=receipt)
         receipt=r["exit"]
         if not r.get("history"):
+            if r.get("release_at") and not r.get("start"):
+                self._missed_start(r)
             history=self.n.retire(c,r)
             if history is None:
                 raise Wait("native retirement not yet proven")
@@ -423,7 +455,15 @@ class Control:
                 self._run(r)
             if r["state"]=="DRAINING":
                 self._drain(r)
-        except (*UNCERTAIN,Wait):
+        except (Wait,KeyError,TypeError,ValueError,*UNCERTAIN) as problem:
+            if not unread(problem):
+                r=self.status(run)
+                self.patch(r,state="RECONCILE",resume=r["state"],alarm=type(problem).__name__,why=str(problem)[:200])
+                self.n.isolate(c,r)
+                return self.status(run)
+            asked=self.quiet.setdefault(run,self.now()) if deaf(problem) else self.now()
+            if r["state"]=="DRAINING" and self.now()-asked>=120:
+                self.n.alert(run,"cannot finish, no answer for two minutes: "+str(problem)[:120])
             if self.now()>=c["return_by"]:
                 if r.get("site_release"):
                     self.n.alert(run,"overdue application delivery")
@@ -436,10 +476,8 @@ class Control:
                 self.n.alert(run,"empty unresolved")
                 if self.now()>=r["start"]+60:
                     self.n.alert(run,"escalate empty")
-        except (Refused,KeyError,TypeError,ValueError) as problem:
-            r=self.status(run)
-            self.patch(r,state="RECONCILE",resume=r["state"],alarm=type(problem).__name__)
-            self.n.isolate(c,r)
+        else:
+            self.quiet.pop(run,None)
         return self.status(run)
 
     def resume(self,run):

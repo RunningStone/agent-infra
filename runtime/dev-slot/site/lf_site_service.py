@@ -305,10 +305,7 @@ class Service:
             self.box_sock, self.box_view = sock, hello
 
     def open_box(self, run, cores):
-        p = self.private.read()
-        if p["box"]:
-            need(p["box"]["run"] == run and p["box"]["cores"] == cores and ipc.alive(p["box"]["identity"]), "execution box in use")
-            return
+        need(self.private.read()["box"] is None, "execution box in use")
         need(self.host.box_main() is None, "unrecorded execution unit is running")
         with self.box_lock:
             if self.box_sock is not None:
@@ -317,12 +314,17 @@ class Service:
         identity = self.host.box_start()
         with self.private.change() as q:
             q["box"] = dict(run=run, cores=cores, identity=identity, boot=self.host.boot())
-        end = self.mono()+10
-        while self.box_sock is None:
-            need(self.mono() < end, "execution box did not report")
-            time.sleep(.05)
-        both = threads(cores)
-        self.box("configure", cores=both, count=len(both))
+        try:
+            end = self.mono()+10
+            while self.box_sock is None:
+                need(self.mono() < end, "execution box did not report")
+                time.sleep(.05)
+            both = threads(cores)
+            view = self.box("configure", cores=both, count=len(both))
+            need(view.get("state") == "READY" and view.get("cores") == both, "execution box did not bind to the ticket's CPUs")
+        except Exception:
+            self.close_box(run)                                 # no offer or authority exists yet
+            raise
 
     def close_box(self, run):
         p = self.private.read()

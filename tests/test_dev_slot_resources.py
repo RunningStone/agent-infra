@@ -37,12 +37,44 @@ class OnePlace(unittest.TestCase):
         self.assertIn("\nPOOL=FIXED+(%s)\n" % ",".join(map(str, cores.POOL[4:])), pool)
         self.assertIn("\nSHORT_ORDER=((1,3),POOL[4:],FIXED)\n", pool)
 
-    def test_unit_affinity_is_only_boot_default_while_holder_rebinds_per_ticket(self):
+    def test_unit_leaves_affinity_to_the_holder(self):
         unit = (SITE_SLOT/"seat/units/dev-seat.service").read_text()
-        line, = [x for x in unit.splitlines() if x.startswith("CPUAffinity=")]
-        boot = sorted(map(int, line.partition("=")[2].split()))
-        self.assertTrue(boot)
-        self.assertNotEqual(boot, cores.threads(cores.CORES))  # unit file keeps boot affinity; lf_seat_holder rebinds to ticket cores
+        self.assertNotRegex(unit, r"(?m)^\s*CPUAffinity\s*=")
+
+    def test_holder_cannot_accept_work_until_its_exact_affinity_is_granted(self):
+        with patch.object(sys, "path", [str(SLOT/"seat/nodeb"), str(SLOT/"site"), *sys.path]):
+            import lf_seat_holder as holder
+        allowed = cores.threads([0, 4, 6, 9])
+        ticket = dict(cores=allowed, count=len(allowed))
+        job = dict(net=dict(mode="HOST", allow=[]))
+        seat = holder.Seat("/unused", "")
+
+        with patch.object(holder.box, "LINUX", True), patch.object(holder, "threads_of", return_value=allowed+[21]) as topology, \
+                patch.object(holder.os, "sched_setaffinity", create=True) as pin, \
+                patch.object(holder.os, "sched_getaffinity", create=True, side_effect=[set(allowed[:-1]), set(allowed)]), \
+                patch.object(holder, "split_group") as split, patch.object(holder.os, "fork") as fork:
+            with self.assertRaisesRegex(ValueError, "CPU thread topology"):
+                seat.configure(ticket, [])
+            pin.assert_not_called()
+            topology.return_value = allowed
+            pin.side_effect = PermissionError("affinity denied")
+            with self.assertRaises(PermissionError):
+                seat.configure(ticket, [])
+            pin.side_effect = None
+            with self.assertRaisesRegex(ValueError, "threads not granted"):
+                seat.configure(ticket, [])
+            self.assertEqual(seat.state, "IDLE")
+            with self.assertRaisesRegex(ValueError, "cannot stage now"):
+                seat.stage(job, [0, 1, 2])
+            with self.assertRaisesRegex(ValueError, "not a waiting step"):
+                seat.wake({}, [])
+            split.assert_not_called()
+            fork.assert_not_called()
+
+            seat.configure(ticket, [])
+            pin.assert_called_with(0, allowed)
+            split.assert_called_once()
+            self.assertEqual((seat.state, seat.cores), ("READY", allowed))
 
     def test_pool_leaves_one_and_three_to_eval_and_ten_eleven_to_resident(self):
         self.assertEqual((len(cores.POOL), set(cores.POOL) & {1, 3, 10, 11}, set(cores.POOL) <= set(cores.ALLOCATABLE)), (8, set(), True))
@@ -74,7 +106,7 @@ class Budget(unittest.TestCase):
                       devices=[],cores=[],protected_threads=[],until=3000)
         self.ledger = dict(entries=[runner], runner_mode="METERED", site="nodeb", revision=1,
                            observed_at=1000, route_epoch=1, booking_sha256=digest(self.booking))
-        self.facts = dict(observed_at=1000,manager_cores=1,peer_clear=True,attribution_verified=True,
+        self.facts = dict(observed_at=1000,manager_cores=0,peer_clear=True,attribution_verified=True,
                           sources_disjoint=True,root_device="root",data_device="root",
                           memory_available=62*GIB+128*MIB,swap_free=1,root_used=10*GIB,
                           root_available=100*GIB,data_available=100*GIB,
@@ -130,8 +162,16 @@ class Budget(unittest.TestCase):
         self.facts["held_threads"] = [22]                       # original work on 10/22 does not touch seat 0,2,4,5
         self.apply(True)
         good = dict(self.facts, held_threads=[])
-        for change in (dict(held_threads=[5]), dict(held_threads=[17]), dict(held_threads=None), dict(idle_cores=[0, 2, 4, 5]),
-                       dict(idle_cores=[0, 2, 4, 5, 10, 11]),   # 10 and 11 do not count as spare cores for manager_cores
+        for idle in ([], [0, 2, 4, 5], [10, 11]):               # management runs on 10 and 11: no core of 0-9 is asked for on top
+            self.facts.update(good, idle_cores=idle)
+            self.apply(True)
+            self.booking["unrealized_cores"] = 1                # what is promised to others still is, and 10 and 11 cannot pay for it
+            self.ledger["booking_sha256"] = digest(self.booking)
+            with self.assertRaisesRegex(Wait, "other CPU reservations"):
+                self.apply(True)
+            self.booking["unrealized_cores"] = 0
+            self.ledger["booking_sha256"] = digest(self.booking)
+        for change in (dict(held_threads=[5]), dict(held_threads=[17]), dict(held_threads=None),
                        dict(memory_available=good["memory_available"]-1), dict(swap_free=0), dict(root_available=30*GIB, data_available=30*GIB), dict(root_io_pct=80), dict(data_io_pct=80)):
             with self.subTest(change):
                 self.facts.update(good, **change)

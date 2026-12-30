@@ -3,6 +3,7 @@ Deployment dependencies are explicit. Never fall through to the older direct Run
 """
 import base64
 import json
+import re
 import time
 from contextlib import contextmanager
 from lf_protocol import (GEN, GID, LONG, SHORT, SLOTS, SHA, need, valid, fields, projection,
@@ -15,6 +16,8 @@ NATIVE_FIELDS = ("GlobalJobId ClusterId ProcId JobStatus NumJobStarts JobCurrent
                  "RemoteHost LastRemoteHost Owner User CIWorkload CIRunId @@NAMESPACE_UPPER@@Generation @@NAMESPACE_UPPER@@ContractSHA256 "
                  "@@NAMESPACE_UPPER@@BusinessKey JobPrio JobUniverse Cmd TransferExecutable ShouldTransferFiles RequestCpus "
                  "RequestGpus RequestMemory RequestDisk AllowedExecuteDuration JobLeaseDuration")
+# What the program beside the scheduler says when the question went unanswered, or the row was just moving from the queue to the history.
+UNREAD = re.compile("timeout|TimeoutExpired|native-exit-[0-9]+|ambiguous-long-row")
 EVAL_FIELDS = (" NumShadowStarts @@NAMESPACE_UPPER@@ShortGrant @@NAMESPACE_UPPER@@EvalCpus @@NAMESPACE_UPPER@@EvalMemoryMiB"
                " @@NAMESPACE_UPPER@@EvalDiskMiB @@NAMESPACE_UPPER@@EvalSeconds")
 
@@ -237,7 +240,10 @@ class Native:
         if got.get("ok") is not True:
             if op in ("stage","send"):
                 raise Wait("native response uncertain")
-            need(False,"unconfirmed native observation")
+            # Everything else contradicts the ticket.
+            if UNREAD.fullmatch(str(got.get("error"))):
+                raise Wait("scheduler did not answer: "+got["error"])
+            need(False,"native observation: "+str(got.get("error"))[:80])
         return got["value"]
 
     def lookup(self,c):

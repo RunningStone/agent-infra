@@ -120,11 +120,11 @@ class Place(unittest.TestCase):
         """退回以后必须一字不差的东西。"""
         return {str(p): (p.stat().st_mode & 0o777, p.read_bytes()) for top in ("eval-long", "nodeb-eval", "a2-ep-public", "a2-owner-code", "nodeb") for p in (self.root/top).rglob("*") if p.is_file()}
 
-    def go(self, verb, ok=True):
+    def go(self, verb, *args, ok=True):
         env = dict(HOME=str(self.h), PATH="/usr/bin:/bin", LANG="C.UTF-8", PLACE_FAKE_CTL=str(self.h/"ctl"), PLACE_FAKE_CG=str(self.h/"cg"), PLACE_FAKE_PY=str(self.h/"py"))
         piped = verb.startswith("ep-old-")                      # 安装程序从 Mac 送过来跑，那时 NODEB 上没有这个文件
         with open(SLOT/"site/nodeb_place.py") as text:
-            p = subprocess.run([sys.executable, "-IBS", "-" if piped else str(self.root/"lf-site/code/nodeb_place.py"), verb], env=env, stdin=text if piped else subprocess.DEVNULL,
+            p = subprocess.run([sys.executable, "-IBS", "-" if piped else str(self.root/"lf-site/code/nodeb_place.py"), verb, *args], env=env, stdin=text if piped else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(p.returncode == 0, ok, verb+": "+p.stdout)
         self.assertEqual((self.h/"cg/r/memory.max").read_text(), "6442450944\n", verb+" touched the Runner")
@@ -134,6 +134,39 @@ class Place(unittest.TestCase):
         text = (SLOT/"site/nodeb_place.py").read_text()
         for word in ("daemon-reload", '"enable"', '"disable"', '"mask"', '"edit"', "set-property", '"revert"', "reexec"):
             self.assertNotIn(word, text)
+
+    def test_hotfix_rewrites_the_order_and_starts_the_site_with_the_seat_reload_pending(self):
+        unit = self.h/".config/systemd/user/lf-dev-seat.service"
+        new = unit.read_bytes()
+        unit.write_bytes(new+b"CPUAffinity=7 8\n")
+        for verb in FORWARD:                                    # neither unit was loaded when first installed
+            self.go(verb)
+        order = self.root/"lf-site/authority/order.json"
+        old = json.loads(order.read_bytes())
+        self.go("unsite")
+        unit.write_bytes(new)
+        units = json.loads((self.h/"units.json").read_text())["units"]
+        units["lf-dev-seat.service"] = dict(NeedDaemonReload="yes")
+        self.change("units.json", units=units)
+        self.assertIn("lf-dev-seat.service needs a reload", self.go("site-check", ok=False))
+        self.assertIn("lf-dev-seat.service needs a reload", self.go("site", ok=False))
+
+        self.go("site", "--allow-seat-reload")
+        self.go("site-verify")
+        self.assertEqual(json.loads(order.read_bytes())["box_unit_sha256"], hashlib.sha256(new).hexdigest())
+        self.assertNotEqual(json.loads(order.read_bytes())["box_unit_sha256"], old["box_unit_sha256"])
+        self.assertEqual(json.loads((self.h/"units.json").read_text())["units"]["lf-dev-seat.service"]["NeedDaemonReload"], "yes")
+
+    def test_seat_reload_exception_refuses_a_running_seat_or_a_pending_site_unit(self):
+        units = json.loads((self.h/"units.json").read_text())["units"]
+        units["lf-dev-seat.service"] = dict(NeedDaemonReload="yes", ActiveState="active")
+        self.change("units.json", units=units)
+        self.assertIn("development seat is still open", self.go("site", "--allow-seat-reload", ok=False))
+        units["lf-dev-seat.service"]["ActiveState"] = "inactive"
+        units["lf-site.service"] = dict(NeedDaemonReload="yes")
+        self.change("units.json", units=units)
+        self.assertIn("lf-site.service needs a reload", self.go("site", "--allow-seat-reload", ok=False))
+        self.assertFalse((self.root/"lf-site/authority/order.json").exists())
 
     def running(self):
         return [k for k, c in json.loads((self.h/"docker.json").read_text())["c"].items() if c["State"]["Running"]]
@@ -500,6 +533,17 @@ class Place(unittest.TestCase):
             self.go(v)
         self.write("units.json", dict(units={"remote-runner.service": dict(MainPID="4243", ActiveState="active", ControlGroup="/r")}))
         self.assertIn("tell Home now", self.go("ep-old-on-verify", ok=False))
+
+    def test_a_runner_that_was_restarted_since_the_first_install_stops_no_later_one(self):
+        """30 December: The site gave its Runner a new process and new limits. Only a change while the site is being placed is reported."""
+        for v in FORWARD:
+            self.go(v)
+        self.go("unsite")
+        units = json.loads((self.h/"units.json").read_text())["units"]
+        units["remote-runner.service"]["MainPID"] = "4243"
+        self.change("units.json", units=units)
+        self.go("site")
+        self.go("site-verify")
 
     def test_folder_of_the_seat_missing(self):
         self.go("ep-old-off")

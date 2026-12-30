@@ -45,7 +45,7 @@ def assess(ledger, booking, facts, now, candidate=None, *, reserved_short=None, 
          and ledger["booking_sha256"] == digest(booking) and isint(booking["observed_at"], now-900, now)
          and isint(booking["until"], now+1, now+1800) and isint(booking["io_ceiling_pct"],1,100)
          and all(isint(booking["unrealized_"+s]) for s in ("memory","root","data","cores")), "STALE booking")
-    need(isint(facts["observed_at"], now-3, now) and isint(facts["manager_cores"],1)
+    need(isint(facts["observed_at"], now-3, now) and isint(facts["manager_cores"])
          and facts["peer_clear"] is True
          and facts["attribution_verified"] is True and facts["sources_disjoint"] is True,
          "unconfirmed sample/coordination")
@@ -235,13 +235,14 @@ def sample_parallel(long_resources, target):
 class StationSampler:
     """Collect the parallel r2 sample inside site.lock. Permit/attribution comes from an independent local reader."""
     def __init__(self,resources,target,attributed,management_cores):
-        need(isint(management_cores,1),"missing management cores")
+        need(isint(management_cores),"missing management cores")   # 0: management runs on 10 and 11, which nobody is given
         self.r,self.target,self.attributed,self.manager=resources,target,attributed,management_cores
 
     def __call__(self,ledger):
         booking,facts=sample_parallel(self.r,self.target)
         need(ledger["booking_sha256"]==digest(booking),"different site booking")
-        cores=set(facts["idle_cores"])
+        # Also the ones that are busy this second: the cores picked for a seat a moment ago may be among them, and that is a wait, not an error.
+        cores=set(facts["idle_cores"])|set(NODEB_ALLOCATABLE)
         for row in ledger["entries"]:
             cores.update(row["cores"])
         topology={}

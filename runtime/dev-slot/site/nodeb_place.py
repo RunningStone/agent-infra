@@ -5,6 +5,7 @@
   undo      ep-new-off  ep-new-off-verify                   stop the new one, bindings back to the old number
             ep-old-on  ep-old-on-verify                     start the old one again
   site-check  site  site-verify  |  unsite  unsite-verify     ledger and lf-site.service
+  site --allow-seat-reload                           hotfix of the idle seat's unit, while the manual user manager reload is pending
   runner                                             the resident Runner's process and limits, looked at only
   seat-limits                                        while a seat is open: the kernel's memory caps of both ways a command can go; 0 = below 16 GiB
   ep-verify                                          inventory the bound three-slot container, even after admission
@@ -583,7 +584,7 @@ def seat_paths():
     return [x for x in found if x not in mine]
 
 
-def site_check():
+def site_check(allow_seat_reload=False):
     for name in ("lf_site_launch.py", "lf_seat_site.py", "lf_protocol.py", "lf_fixed_cores.py", "lf_eval_pin.py"):
         need((CODE/name).is_file(), "missing program: "+name)
     for name in ("trial_budget.py", "lf_eval_light.py", "original_entrance.py", "given_back.py", "peer_usage.py"):       # without them the service waits for ever instead of offering a seat
@@ -595,8 +596,11 @@ def site_check():
     gone = [x for x in seat_paths() if not Path(x).is_dir()]
     need(not gone, "folders the seat's unit needs are missing: "+", ".join(gone))
     for unit in (SITE, SEAT):
-        r = show(unit, "LoadState", "NeedDaemonReload")
-        need((r["LoadState"], r["NeedDaemonReload"]) == ("loaded", "no"), unit+" needs a reload to be read, which is not allowed here")
+        r = show(unit, "LoadState", "NeedDaemonReload", "ActiveState")
+        pending = unit == SEAT and allow_seat_reload and r["NeedDaemonReload"] == "yes"
+        need(r["LoadState"] == "loaded" and (r["NeedDaemonReload"] == "no" or pending), unit+" needs a reload to be read, which is not allowed here")
+        if pending:
+            need(r["ActiveState"] in ("inactive", "failed") and not open_seats(), "a development seat is still open, end it first")
     late = eval_behind()
     print("open seats:", open_seats(), "| Runner:", runner_state(), "| cores for a seat:",
           "none (waiting until aligned), because these @@DEFAULT_TEAM@@ programs do not follow the pool or are not of this release: "+", ".join(late) if late else "any four of the eight")
@@ -612,8 +616,8 @@ def eval_behind():
         sys.path.remove(str(CODE))
 
 
-def site():
-    site_check()
+def site(allow_seat_reload=False):
+    site_check(allow_seat_reload)
     before = runner_state()
     wait(bound(), 3)
     if show(SITE, "ActiveState")["ActiveState"] == "active" and (LANE/"authority/order.json").exists() and (LANE/"authority/order.json").read_bytes() == order():
@@ -637,7 +641,6 @@ def site():
         ctl("stop", SITE)                                       # never repaired by a reload; look at it, then a new unit name
         raise
     need(runner_state() == before, "tell Home now: the resident Runner changed meanwhile: "+before+" -> "+runner_state())
-    same_runner()
 
 
 FRESH = 20                                                      # seconds; @@DEFAULT_TEAM@@ believes the occupancy file for as long
@@ -703,9 +706,10 @@ VERBS = {f.__name__.replace("_", "-"): f for f in (ep_old_check, ep_old_off, ep_
                                                     site_check, site, site_verify, unsite, unsite_verify)}
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in VERBS or not sys.flags.isolated:
+    verb, *args = sys.argv[1:] or [""]
+    if verb not in VERBS or args and (verb != "site" or args != ["--allow-seat-reload"]) or not sys.flags.isolated:
         raise SystemExit(__doc__)
     if "PLACE_FAKE_CTL" not in os.environ and (sys.platform != "linux" or os.getuid() != 1010):
         raise SystemExit("@@REMOTE_NODE@@ operator only")
     os.umask(0o022)
-    VERBS[sys.argv[1]]()
+    VERBS[verb](**({"allow_seat_reload": True} if args else {}))

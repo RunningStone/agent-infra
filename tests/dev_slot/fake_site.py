@@ -197,7 +197,7 @@ class LaneSampler:
 def station(resources):
     def look(ledger):
         facts = dict(observed_at=clock(), memory_available=100*GIB, swap_free=4*GIB, root_used=1000*GIB, root_available=1600*GIB, data_available=1600*GIB, root_device="1:1",
-                     data_device="1:1", root_io_pct=1, data_io_pct=1, idle_cores=list(range(12)), held_threads=[], siblings={str(n): [n % 12, n % 12+12] for n in range(24)}, manager_cores=1,
+                     data_device="1:1", root_io_pct=1, data_io_pct=1, idle_cores=list(range(12)), held_threads=[], siblings={str(n): [n % 12, n % 12+12] for n in range(24)}, manager_cores=0,
                      peer_clear=True, attribution_verified=True, sources_disjoint=True, coexist_approved=True, all_swap_disabled=True)
         facts.update(note("facts.json", {}))
         return resources.booked(False), facts

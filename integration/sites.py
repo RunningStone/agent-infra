@@ -81,6 +81,16 @@ def runtime_source(text, values):
             .replace("batchsolver", values.get("RUNTIME_SOLVER", "batchsolver")))
 
 
+def seat_unit(manifest):
+    """示例站点合并存放两个单元，外部站点也可以单独登记席位单元。"""
+    place = manifest.get("seat_unit_place")
+    if not place:
+        return None
+    if not isinstance(place, str) or place not in manifest["places"]:
+        raise Refuse("seat_unit_place 未在 places 中登记")
+    return place + "/lf-dev-seat.service"
+
+
 def node_homes(manifest, values):
     homes = manifest.get("node_homes")
     if homes is None:

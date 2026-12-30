@@ -128,6 +128,8 @@ def module(source, name, *words, codes=(0,)):
 
 def kind(host, name):
     """(known, what to stop) for a listed file or its closest listed folder."""
+    if host == sites.current.remote and name == sites.seat_unit(sites.current.manifest):
+        return True, SITE
     folder = os.path.dirname(name)
     while folder and folder not in SERVICES[host]:
         folder = os.path.dirname(folder)
@@ -149,6 +151,8 @@ def compare(old, new):
             refused.append(f"{key[0]} {name}" + (f"（{WHOLE[name]}）" if name in WHOLE else ""))
         rows[key[0]].append({"name": name, "service": service, "target": key[1], "old": a and a["sha256"], "old_mode": a and a["mode"],
                              "new": b and b["sha256"], "mode": b and b["mode"], "inplace": service in (MONITOR, PROXY)})
+        if key[0] == sites.current.remote and name == sites.seat_unit(sites.current.manifest):
+            rows[key[0]][-1]["seat_unit"] = True
     need(not refused, "这些文件不能用热修换，要先写好怎么换，或走整版安装：\n  " + "\n  ".join(refused))
     return rows
 
@@ -731,6 +735,8 @@ def main(argv=None):
         return 1
     run = {"check": lambda: (look(live), receipts_can(live, None), ready(live)), "apply": lambda: apply(live, options.approved_at, options.go), "back": lambda: back(live)}[options.verb]
     done = {"check": f"可以装 {live.table['to']}，什么都没动", "apply": f"两端都装好了 {live.table['to']}", "back": f"两端都已退回 {live.table['from']}"}[options.verb]
+    if options.verb in ("apply", "back") and files.changes_seat_unit(live.far.rows):
+        done += f"。{site.remote.upper()} 请核对 NeedDaemonReload，若为 yes，手工重载用户级 systemd 后才能开位"
     return files.report(run, done, lambda: "现在不能装，什么都没动" if options.verb == "check" else ending(live, options.verb))
 
 

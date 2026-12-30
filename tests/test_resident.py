@@ -76,6 +76,13 @@ class RepositoryTest(unittest.TestCase):
         self.assertTrue(plan.looked)
         self.assertFalse({row["place"] for row in plan.looked} & set(plan.places))
 
+    def test_development_seat_unit_is_compared_with_the_release(self):
+        plan = self.plan()
+        row, = [r for r in plan.rows if r["place"] == "dev-site-units" and r["path"] == "lf-dev-seat.service"]
+        self.assertEqual((row["host"], row["target"], row["mode"]),
+                         ("nodeb", f"{plan.values['NODEB_HOME']}/.config/systemd/user/lf-dev-seat.service", "0644"))
+        self.assertEqual(row["sha256"], resident.digest(plan.content("dev-site-units/lf-dev-seat.service")))
+
     def test_renewal_and_supervisor_use_distinct_sources(self):
         plan = self.plan()
         for name in ("long_notices.py", "peers.py"):
@@ -178,6 +185,37 @@ class ResidentTest(unittest.TestCase):
 
     def check(self, against, *words):
         return self.call("check", "--against", against, "--host", "mac", *words)
+
+    def test_seat_unit_check_reads_both_release_bytes_and_loaded_systemd_settings(self):
+        name = "lf-dev-seat.service"
+        path = self.home / ".config/systemd/user" / name
+        self.manifest["seat_unit_place"] = "dev-site-units"
+        self.manifest["places"]["dev-site-units"] = {"to": str(path.parent), "host": "nodeb", "mode": "0644"}
+        text = "[Service]\nType=exec\n"
+        self.put("dev-site-units/" + name, text)
+        self.save()
+        self.change(".config/systemd/user/" + name, text)
+        path.chmod(0o644)
+        loaded = dict(LoadState="loaded", FragmentPath=str(path), NeedDaemonReload="no", CPUAffinity="", CPUAffinityFromNUMA="no")
+
+        def ask(host, program, values, **given):
+            self.assertEqual(host, "nodeb")
+            return program(**given) if program is resident.survey else loaded
+
+        command = ["check", "--against", "release", "--host", "nodeb", "--seat-unit"]
+        with mock.patch.object(resident, "ask", side_effect=ask), mock.patch.object(resident, "version", return_value=("c" * 40, "v2.2.8")):
+            self.assertEqual(self.call(*command), 0, self.said)
+            self.assertIn(f"{name} 与 v2.2.8 一致，NeedDaemonReload=no，systemd 未设置 CPUAffinity", self.said)
+            for prop, wrong in (("NeedDaemonReload", "yes"), ("CPUAffinity", "7-8"), ("CPUAffinityFromNUMA", "yes")):
+                with mock.patch.dict(loaded, {prop: wrong}):
+                    self.assertEqual(self.call(*command), 1, self.said)
+                    self.assertIn(f"{prop}={wrong}", self.said)
+            with mock.patch.dict(loaded, {}, clear=True):
+                self.assertEqual(self.call(*command), 2, self.said)
+                self.assertIn("systemd 没有返回", self.said)
+            path.write_text(text + "# wrong release\n")
+            self.assertEqual(self.call(*command), 1, self.said)
+            self.assertIn(f"{name}：内容不同", self.said)
 
     def change(self, name, text):
         path = self.home / name

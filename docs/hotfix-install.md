@@ -39,6 +39,21 @@ hot=(python3 -B -m integration.hotfix --site-dir "$SITE_DIR")
   /usr/bin/python3 -IBSc 'import pathlib, plistlib; p = next(x for x in sorted((pathlib.Path.home()/"Library/LaunchAgents").glob("*.production-identity-window.plist")) if x.name[0] != "."); print(pathlib.Path(next(a for a in plistlib.loads(p.read_bytes())["ProgramArguments"] if a.endswith("/release/continuity/window-rotation.py"))).parents[1])'
   ```
 
+## 开发位单元更新
+
+从 2.2.5 升到 2.2.8 时，先暂停收单并确认没有开着的开发位。双仓在 `prepare` 时同时传入 `--from "$OLD" --ops-from "$OLD_OPS_TAG"`。清单的 `seat_unit_place` 指向安装 `lf-dev-seat.service` 的位置。热修只为该文件开放单元更新，限额片段和站点服务单元仍需另行审查。
+
+1. 按标准步骤安装。站点程序会更新行令中的 `box_unit_sha256`。开发位单元尚待重载时，只有确认席位空闲、站点服务单元已读入，才能启动站点服务。热修程序不会自动重载用户级 systemd。
+2. 在远端管理用户会话运行 `systemctl --user show lf-dev-seat.service --property=NeedDaemonReload`。若为 `yes`，维护人员须在获批窗口执行 `systemctl --user daemon-reload`。此操作也会重读其他用户单元，须核对常驻进程及其资源限制。
+3. 从新标签只读核对远端。将 `REMOTE` 设为清单中席位单元所在的节点名。命令同时核对文件、权限、加载路径、重载状态和 CPU 绑定设置。
+
+```sh
+python3 -B -m integration.resident check --site-dir "$SITE_DIR" --private "$PRIVATE" \
+  --against release --host "$REMOTE" --seat-unit --place "renewal=$RENEWAL"
+```
+
+回退也要先收完开发位，用原 `OUT` 执行 `back`。重新检查单元是否待重载，按需在维护窗口重载，再从旧标签执行原有的 `check --against release`。旧单元可能带固定核号，不能套用新版无固定绑定的验收条件。
+
 ## 常用装后运维动作
 
 ### 调整测试期试点业务键名单

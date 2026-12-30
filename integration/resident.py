@@ -71,6 +71,19 @@ def look(host, files, folders, values):
     return ask(host, survey, values, files=files, folders=folders)
 
 
+def loaded_seat_unit(unit):
+    """Read the seat's settings from the remote user manager."""
+    import os, subprocess
+    runtime = f"/run/user/{os.getuid()}"
+    env = {**os.environ, "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+    keys = "LoadState,FragmentPath,NeedDaemonReload,CPUAffinity,CPUAffinityFromNUMA"
+    done = subprocess.run(["/usr/bin/systemctl", "--user", "show", unit, "--all", "--property=" + keys],
+                          env=env, capture_output=True, text=True, timeout=10)
+    if done.returncode:
+        raise OSError(done.stderr.strip() or "systemctl show 失败")
+    return dict(line.split("=", 1) for line in done.stdout.splitlines())
+
+
 def git(*words):
     return subprocess.run(["git", "-C", str(ROOT), *words], capture_output=True, text=True)
 
@@ -352,6 +365,22 @@ def check(plan, against, sites):
     return found, same
 
 
+def check_seat_unit(plan, row, found):
+    host, path = row["host"], row["target"]
+    try:
+        loaded = ask(host, loaded_seat_unit, plan.values, unit=row["path"])
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        found["读不到"].append(f"{host} {path}：{error}")
+        return
+    expected = {"LoadState": "loaded", "FragmentPath": path, "NeedDaemonReload": "no",
+                "CPUAffinity": "", "CPUAffinityFromNUMA": "no"}
+    for key, value in expected.items():
+        if key not in loaded:
+            found["读不到"].append(f"{host} {path}：systemd 没有返回 {key}")
+        elif loaded[key] != value:
+            found["不同"].append(f"{host} {path}：systemd 读到 {key}={loaded[key]}，应为 {value}")
+
+
 def ignored(plan, folders, path):
     """运行时自己写出来的东西，清单 ignore 里登记过的不算多出。"""
     for pattern in plan.manifest.get("ignore", []):
@@ -381,6 +410,7 @@ def main(argv=None):
                                            help="baseline：还是不是收编时那一版；release：是不是这个提交生成的")
     commands.choices["check"].add_argument("--host", default="all")
     commands.choices["check"].add_argument("--json", action="store_true")
+    commands.choices["check"].add_argument("--seat-unit", action="store_true", help="另核远端用户级 systemd 已读入席位单元且没有 CPUAffinity")
     options = parser.parse_args(argv)
     try:
         commit, tag = (None, None) if options.command == "render" and not (ROOT / ".git").exists() else version()
@@ -393,10 +423,20 @@ def main(argv=None):
         hosts = list(plan.homes) if options.host == "all" else [options.host]
         if plan.values.local in hosts:
             hosts.append("colima")
+        if options.seat_unit:
+            if options.against != "release" or not tag:
+                raise Refuse("--seat-unit 需要在发布标签上使用 --against release")
+            key = sites.seat_unit(plan.manifest)
+            seat = next((row for row in plan.rows if row["place"] + "/" + row["path"] == key), None)
+            if not seat or seat["host"] == plan.values.local or seat["host"] not in hosts:
+                raise Refuse("--seat-unit 需要核对清单中席位单元所在的远端节点")
         found, same = check(plan, options.against, hosts)
+        if options.seat_unit:
+            check_seat_unit(plan, seat, found)
     except (Refuse, OSError, KeyError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
+    status = 2 if found["读不到"] else int(any(found[name] for name in ("不同", "缺少", "多出")))
     if options.json:
         print(json.dumps({"commit": commit, "tag": tag, "against": options.against, "same": same, **found},
                          ensure_ascii=False, indent=1))
@@ -405,7 +445,9 @@ def main(argv=None):
             for line in lines:
                 print(f"{name}：{line}")
         print(f"{same} 个相同，" + "，".join(f"{name} {len(lines)}" for name, lines in found.items()))
-    return 2 if found["读不到"] else int(any(found[name] for name in ("不同", "缺少", "多出")))
+        if options.seat_unit and status == 0:
+            print(f"{seat['host']} {seat['path']} 与 {tag} 一致，NeedDaemonReload=no，systemd 未设置 CPUAffinity")
+    return status
 
 
 if __name__ == "__main__":
