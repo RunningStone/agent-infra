@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from integration import commands
@@ -54,6 +55,10 @@ SERVICES = {
     "akmatori-api": ("operations", ["postgres"], None),
     "proxy": ("proxy", [], None),
 }
+
+
+# 假 Docker 报告 aarch64，渲染时也用这台假机器的镜像锁。
+ARM64_PLATFORM = SimpleNamespace(machine=lambda: "arm64")
 
 
 class FakeEngine:
@@ -322,6 +327,7 @@ class CommandCase(unittest.TestCase):
 
         for target, value in (
             ("integration.commands.Engine", connect),
+            ("integration.render.platform", ARM64_PLATFORM),
             ("integration.preflight.check", lambda *args: []),
             ("integration.release.repository_version", lambda *args: (self.version, True)),
         ):

@@ -10,7 +10,7 @@ from unittest import mock
 from integration import release
 from integration.engine import Engine, Seen
 from integration.render import MODULES, Refuse, build, load_settings
-from tests.fakes import SERVICES, FakeEngine, Fuse, PowerCut
+from tests.fakes import ARM64_PLATFORM, SERVICES, FakeEngine, Fuse, PowerCut
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL = "/etc/condor/condor_config.local"
@@ -23,8 +23,8 @@ class Machine:
     def __init__(self, folder):
         self.home = release.Home(folder)
         self.engine = FakeEngine()
-        self.values = load_settings(self.home.path)
-        self.values.update(VERIFIED="yes")
+        with mock.patch("integration.render.platform", ARM64_PLATFORM):
+            self.values = load_settings(self.home.path)
         self.version = "2.0.0"
         self.said = []
 
