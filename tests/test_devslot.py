@@ -508,7 +508,9 @@ class BrokerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event, (await client.hear())["ev"])
         self.branch = "agents"
         spy = await Talk.open(self.priv, op="lease", trial="x", job="j")
-        self.assertIsNone(await spy.hear())
+        # 拒绝时服务端直接关闭尚有未读数据的套接字。Linux 可返回 ECONNRESET。
+        with contextlib.suppress(ConnectionResetError):
+            self.assertIsNone(await spy.hear())
 
     async def test_leaving_while_queued_cancels_the_job(self):
         client = await self.ask()
@@ -800,7 +802,11 @@ class Whole(unittest.IsolatedAsyncioTestCase):
         fake = SWITCH.parent / "smoke/fake_runner.py"
 
         def argv(_config, _tree, _private, port, slots, _extra):
-            return [sys.executable, str(fake), "-server", f"http://127.0.0.1:{port}", "-state", str(self.folder / "runner.json"),
+            # 只在单元测试的替身 Runner 中模拟没有安装 bwrap，不创建嵌套命名空间。
+            start = ("import runpy, sys, shutil; which = shutil.which; "
+                     "shutil.which = lambda name, *a, **kw: None if name == 'bwrap' else which(name, *a, **kw); "
+                     "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+            return [sys.executable, "-c", start, str(fake), "-server", f"http://127.0.0.1:{port}", "-state", str(self.folder / "runner.json"),
                     "-workspace", str(self.folder / "ws"), "-concurrency", str(slots)]
 
         class Pod(FakePod):

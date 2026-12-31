@@ -135,7 +135,7 @@ def stage(where, order, previous, trigger):
         end = min(end, business_until)
     require(trigger <= now < trigger + 300 and now + 310 < end and not END_RUN, "isolated staging window")
     where.mkdir(mode=0o700, exist_ok=True)
-    require(where.resolve(strict=True) == where and where.stat().st_uid == 501
+    require(where.resolve(strict=True) == where and where.stat().st_uid == int("@@MAC_OPERATOR_UID@@")
             and where.stat().st_mode & 0o777 == 0o700, "private staged batch directory")
     require(not os.path.lexists(where / "CANCEL-STAGE"), "stage cancelled")
     now = int(time.time())
@@ -184,7 +184,7 @@ class Window:
         self.order = authority
         self.scope = CANDIDATE / ("window-" + authority["go"])
         self.scope.mkdir(mode=0o700, exist_ok=True)
-        require(self.scope.resolve(strict=True) == self.scope and self.scope.stat().st_uid == 501
+        require(self.scope.resolve(strict=True) == self.scope and self.scope.stat().st_uid == int("@@MAC_OPERATOR_UID@@")
                 and self.scope.stat().st_mode & 0o777 == 0o700, "private controller state")
         self.cut = controller()
         self.error = self.login = None
@@ -471,7 +471,7 @@ def main():
                           "lease_rebind_manifest": MANIFEST, "verified_callback_files": sorted(callback_sources())},
                          indent=2))
         return
-    require(args.policy is not None and os.getuid() == os.geteuid() == 501,
+    require(args.policy is not None and os.getuid() == os.geteuid() == int("@@MAC_OPERATOR_UID@@"),
             "authorized window and physical operator")
     authority = policy(args.policy)
     if int(time.time()) < authority["not_before"]:

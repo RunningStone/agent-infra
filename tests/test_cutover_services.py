@@ -25,14 +25,14 @@ class ServiceStop(unittest.TestCase):
         agents = self.home/"Library/LaunchAgents"
         agents.mkdir(parents=True)
         (agents/"test.plist").write_bytes(plistlib.dumps({"Label":"test"}))
-        self.jobs = {"gui/501/test":agents/"test.plist", preview.SERVICE:preview.PLIST}
-        self.jobs.update(("gui/501/"+name,agents/name) for name in monitor.JOBS)
+        self.gui = f"gui/{os.getuid()}"
+        self.jobs = {self.gui + "/test":agents/"test.plist", preview.SERVICE:preview.PLIST}
+        self.jobs.update((f"{self.gui}/{name}",agents/name) for name in monitor.JOBS)
         self.polls = {}
         self.code = 36
         for mock in (patch.object(subprocess,"run",side_effect=self.run_command),
-                     patch.object(os,"getuid",return_value=501),
                      patch.object(services,"exited",side_effect=[False, True]),
-                     patch.object(monitor,"job",side_effect=lambda name:("gui/501/"+name,agents/name)),
+                     patch.object(monitor,"job",side_effect=lambda name:(f"{self.gui}/{name}",agents/name)),
                      patch.object(time,"sleep")):
             mock.start()
             self.addCleanup(mock.stop)
@@ -45,7 +45,7 @@ class ServiceStop(unittest.TestCase):
             self.assertNotIn(target,self.polls)
             self.polls[target] = 0
             code = self.code
-        elif target != "gui/501":
+        elif target != self.gui:
             self.assertEqual(verb,"print")
             out = f"path = {self.jobs[target]}\npid = 42\n"
             if target in self.polls:
@@ -60,19 +60,19 @@ class ServiceStop(unittest.TestCase):
         return result
 
     def test_slow_bootout(self):
-        for name, stop in (("test",lambda:services.agent("off","test","gui/501",self.home)),
+        for name, stop in (("test",lambda:services.agent("off","test",self.gui,self.home)),
                            ("metrics",lambda:monitor.agents(False)),
                            (preview.LABEL,lambda:preview.action("undo"))):
             with self.subTest(name=name):
                 stop()
-                self.assertGreaterEqual(self.polls["gui/501/"+name],2)
-        self.assertGreaterEqual(self.polls["gui/501/notice"],2)
+                self.assertGreaterEqual(self.polls[f"{self.gui}/{name}"],2)
+        self.assertGreaterEqual(self.polls[self.gui + "/notice"],2)
         self.assertEqual(services.exited.call_count,2)
 
     def test_other_errors_propagate(self):
         self.code = 37
         with self.assertRaisesRegex(RuntimeError,"37"):
-            services.agent("off","test","gui/501",self.home)
+            services.agent("off","test",self.gui,self.home)
         with self.assertRaises(subprocess.CalledProcessError):
             monitor.agents(False)
         with self.assertRaises(subprocess.CalledProcessError):

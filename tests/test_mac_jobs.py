@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -32,10 +33,11 @@ def module(name, path):
 class MacNode(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        keep = list(sys.path)
-        sys.path.insert(0, str(JOBS.parent / "shared"))         # 装上去以后 phase_switch.py 和 spec.py 在同一个目录
-        cls.node_module = module("mac_node", JOBS / "mac/node.py")
-        sys.path[:] = keep
+        # node 的读数由 look_at_mac 提供。仅在没有 Mach 端口的系统上替代动态库。
+        library = nullcontext() if sys.platform == "darwin" else mock.patch("ctypes.CDLL")
+        with mock.patch.object(sys, "path", [str(JOBS.parent / "shared"), *sys.path]), \
+                mock.patch.dict(sys.modules), library:
+            cls.node_module = module("mac_node", JOBS / "mac/node.py")
         cls.spec, cls.ledger = cls.node_module.spec, cls.node_module.ledger
 
     def setUp(self):

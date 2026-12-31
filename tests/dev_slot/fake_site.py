@@ -62,7 +62,7 @@ class Host:
         return box if box and ipc.alive(box) else None
 
     def box_start(self):
-        c = subprocess.Popen([sys.executable, "-IBS", str(SLOT/"site/lf_box_holder.py"), str(ROOT/"s/box.sock"), "/nowhere"], start_new_session=True,
+        c = subprocess.Popen([sys.executable, "-IBS", str(HERE/"fake_box.py"), str(SLOT/"site"), str(ROOT/"s/box.sock")], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.children.append(c)
         me = {k: v for k, v in ipc.process(c.pid).items() if k in ("pid", "ticks")}
@@ -91,8 +91,15 @@ class Host:
     def members(self, identity):
         found, stack = [], [identity["pid"]]
         while stack:
-            buf = (ctypes.c_int*256)()                          # 沙箱里不能用 ps，直接问内核
-            kids = list(buf[:max(0, LIBC.proc_listchildpids(stack.pop(), buf, ctypes.sizeof(buf)))])
+            pid = stack.pop()
+            if sys.platform == "linux":
+                try:
+                    kids = [int(p) for p in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            else:
+                buf = (ctypes.c_int*256)()                      # 沙箱里不能用 ps，直接问内核
+                kids = list(buf[:max(0, LIBC.proc_listchildpids(pid, buf, ctypes.sizeof(buf)))])
             found += kids
             stack += kids
         return found

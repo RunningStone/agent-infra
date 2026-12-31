@@ -258,7 +258,7 @@ git status --porcelain
 ```sh
 iso snapshot > "$BOX/logs/13-before.txt"
 printf '      - alert: NeverFires\n        expr: vector(0) > 1\n' >> config/single-host/monitoring/rules.yml
-sed -i '' 's#8099/healthz#8099/not-there#' deploy/compose/proxy.yaml
+python3 -c 'from pathlib import Path; p = Path("deploy/compose/proxy.yaml"); p.write_text(p.read_text().replace("8099/healthz", "8099/not-there"))'
 iso agent-infra upgrade
 iso agent-infra upgrade --yes
 iso agent-infra status
@@ -284,7 +284,7 @@ iso snapshot | diff "$BOX/logs/13-before.txt" -
 
 ```sh
 iso snapshot > "$BOX/logs/13-volume.txt"
-sed -i '' 's/prom-data/prom-moved/' deploy/compose/monitoring.yaml
+python3 -c 'from pathlib import Path; p = Path("deploy/compose/monitoring.yaml"); p.write_text(p.read_text().replace("prom-data", "prom-moved"))'
 iso agent-infra upgrade --yes
 iso snapshot | diff "$BOX/logs/13-volume.txt" -
 ```

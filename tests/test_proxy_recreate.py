@@ -6,6 +6,7 @@ import importlib.util
 import io
 import ipaddress
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -128,7 +129,7 @@ class FakeDocker:
     def run(self, *args, data=None, timeout=60, env=None):
         if args[0] == "compose" and "config" in args:
             if has_compose():
-                clean_env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", **(env or {})}
+                clean_env = {**(env or {}), "PATH": os.environ.get("PATH", os.defpath)}
                 done = subprocess.run(
                     ["docker", "--host", "unix:///nonexistent.sock", *map(str, args)],
                     input=data, capture_output=True, text=True, timeout=timeout, env=clean_env,

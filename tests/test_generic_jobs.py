@@ -94,6 +94,9 @@ class Base(unittest.TestCase):
             module.LONG = self.long if side == "mac" else self.far / "eval-long"
             module.policy(True)
         self.J = self.load(self.mac, "job", self.mac / "jobs/code")
+        # 只替换模拟提交端的磁盘读数，输入复制和校验仍走真实文件系统。
+        self.J.shutil = mock.Mock(wraps=self.J.shutil)
+        self.J.shutil.disk_usage.return_value = types.SimpleNamespace(free=64 * 2**30)
         self.R = self.load(self.far, "receive", self.far / "jobs/code")
         self.real = types.SimpleNamespace(far=self.J.far, entry=self.J.entry, operator=self.J.operator)
         self.J.far, self.J.entry, self.J.operator = self.reach, self.entry, self.operator
@@ -578,6 +581,10 @@ class Short(Base):
         self.assertFalse((job.path / "returned/files/sub/result.json").exists())
 
     def test_wrong_input_never_arrives(self):
+        # 即使复制前恰好有 20 GiB，扣除输入后也不能低于保留线。
+        with mock.patch.object(self.J.shutil, "disk_usage", return_value=types.SimpleNamespace(free=20 * 2**30)):
+            with self.assertRaisesRegex(self.J.S.Refused, "no room for a copy"):
+                self.J.submit(self.spec(inputs=[self.source(b"one")]))
         wrong = {**self.source(), "sha256": "1" * 64}
         gone = {**self.source(), "source": str(self.top / "nothing")}
         for one in (wrong, gone, {**self.source(), "bytes": 3}):

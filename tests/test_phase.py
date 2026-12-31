@@ -2,6 +2,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -378,7 +379,20 @@ class OpenedTest(Base):
 
         def here(words, **more):
             self.assertEqual((words[0], words[-2]), ("ssh", "somebody@example"))
-            return run(["/bin/sh", "-c", words[-1]], **more)
+            # 保留整段传输和独立解释器，只模拟远端用户服务管理器的明确停机回答。
+            prefix = "python3 -I -c "
+            self.assertTrue(words[-1].startswith(prefix))
+            manager = """
+import sys, subprocess
+sys.platform = "linux"
+def stopped(argv, **options):
+    assert argv == ["/usr/bin/systemctl", "--user", "show", "local.nobody.no-such-program",
+                    "-p", "LoadState,ActiveState,MainPID"]
+    return subprocess.CompletedProcess(argv, 0, "LoadState=loaded\\nActiveState=inactive\\nMainPID=0\\n", "")
+subprocess.run = stopped
+"""
+            command = prefix + shlex.quote(manager) + words[-1][len(prefix):]
+            return run(["/bin/sh", "-c", command], **more)
         with mock.patch.object(resident.subprocess, "run", here):
             self.assertEqual(resident.ask("nodeb", phase.started, {"NODEB_SSH": "somebody@example"}, programs={"local.nobody.no-such-program": [str(self.folder)]}), {"local.nobody.no-such-program": None})
             self.assertEqual(resident.look("nodeb", ["/no/such/file"], [], {"NODEB_SSH": "somebody@example"}), {"files": {"/no/such/file": None}, "folders": {}})

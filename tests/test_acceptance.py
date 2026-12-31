@@ -29,7 +29,18 @@ esac
 '''
 
 
-COPY = 'mkdir -p "$STATE/as"; cp "$STATE/seen" "$STATE/as/file"; tar -cf - -C "$STATE/as" file'     # 归档里的名字和要读的一样
+# 直接从挂载的文件生成 docker cp 的字节流，不依赖临时副本的时间戳或文件系统元数据。
+# 每个参数都是一个归档成员，重复的名字也照写，交给真正的探针检查。
+COPY = """python3 -c '
+import io, os, sys, tarfile
+from pathlib import Path
+data = (Path(os.environ["STATE"]) / "seen").read_bytes()
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+    for name in sys.argv[1:]:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+' file"""
 
 
 class HandOverSteps(unittest.TestCase):
@@ -363,12 +374,12 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (1, "pool proxy:8099 down 上次抓取 2026-12-29T00:00:00Z\n"), done.stderr)
         self.assertFalse((self.state / "done").exists())
 
-    def probe(self, copy_command, read_command='cat "$STATE/seen"', checked="yes", script=FOLDER / "read-containers.sh"):
+    def probe(self, copy_command, read_command='cat "$STATE/seen"', checked="yes", script=FOLDER / "read-containers.sh", shell=("/bin/sh",)):
         tools = self.box / "bin"
         tools.mkdir(exist_ok=True)
         (tools / "docker").write_text(FAKE_DOCKER % (read_command, copy_command), encoding="utf-8")
         (tools / "docker").chmod(0o755)
-        return subprocess.run(["/bin/sh", str(script), "unix:///t", "image", str(self.box / "scratch")],
+        return subprocess.run([*shell, str(script), "unix:///t", "image", str(self.box / "scratch")],
                               capture_output=True, text=True, env={
                                   "PATH": f"{tools}:/usr/bin:/bin", "LC_ALL": "en_US.UTF-8", "STATE": str(self.box), "ISOLATION_CHECKED": checked})
 
@@ -435,7 +446,8 @@ class IsolationTest(unittest.TestCase):
         broken = self.folder / "read-containers.sh"
         broken.write_text(text.replace("look 就地改写", "$nowhere"), encoding="utf-8")
         self.assertNotEqual(broken.read_text(encoding="utf-8"), text)
-        done = self.probe(COPY, script=broken)
+        # 复现 macOS sh 对未设置变量的退出码。
+        done = self.probe(COPY, script=broken, shell=("/bin/bash", "--posix"))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn("结论", done.stdout)
         self.assertIn("没有做完", done.stderr)

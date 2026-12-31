@@ -1,4 +1,5 @@
 """Expand the public site constants before importing or executing runtime scripts."""
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -8,6 +9,8 @@ from integration.render import PLACEHOLDER, ROOT, read_env
 
 SITE = ROOT / "config/dual-host-example"
 CONSTANTS = read_env(SITE / "site-vars.env")
+if os.getuid():
+    CONSTANTS["MAC_OPERATOR_UID"] = str(os.getuid())
 _SANDBOX = tempfile.TemporaryDirectory(prefix="runtime-tests-")
 RUNTIME = Path(_SANDBOX.name).resolve() / "runtime"
 

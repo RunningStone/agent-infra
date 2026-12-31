@@ -67,6 +67,11 @@ def runtime_source(text, values):
         return values[key]
 
     text = re.sub(r'int\("@@([A-Z0-9_]+_EPOCH)@@"\)', epoch, text)
+    if 'int("@@MAC_OPERATOR_UID@@")' in text:
+        uid = values.get("MAC_OPERATOR_UID", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", uid) or int(uid) >= 2**32 - 1:
+            raise Refuse("MAC_OPERATOR_UID 必须是非 root 用户的数字编号")
+        text = text.replace('int("@@MAC_OPERATOR_UID@@")', uid)
     # A site's archived templates and current private file can still use a legacy key.
     alias = values.get("SHORT_POLICY_CONFIG_SHA_KEY", "SHORT_POLICY_CONFIG_SHA")
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*", alias):

@@ -1,6 +1,7 @@
 """开停测试虚拟机的脚本：照抄着跑，任何一步失败都要停，线上的记录不能丢、不能被覆盖。底下全是假命令。"""
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -46,11 +47,17 @@ class VmTest(unittest.TestCase):
         for name in ("docker", "colima", "memory_pressure", "sysctl", "lsof", "date"):
             (tools / name).write_text(TOOL % self.state, encoding="utf-8")
             (tools / name).chmod(0o755)
+        # 精简 Linux 根目录可能没有 /etc/alternatives，直接用已安装的 awk 实现。
+        path = f"{tools}:/usr/bin:/bin"
+        if not shutil.which("awk", path=path):
+            awk = shutil.which("mawk", path=path) or shutil.which("gawk", path=path)
+            if awk:
+                (tools / "awk").symlink_to(awk)
         self.ours = [f"/live-{number} {number:064x} 2090-01-01T00:00:00Z 0 running" for number in range(12)]
         self.put(**{"live.id": "ID-A\n", "test.id": "ID-B\n", "context": "default\n", "profile": "", "free": "57", "load": "4.69", "ports": "",
                     "ours": self.ours, "all": self.everything()})
         self.box = self.user / "agent-infra-accept"
-        self.env = {"HOME": str(self.user), "PATH": f"{tools}:/usr/bin:/bin", "LC_ALL": "en_US.UTF-8", "BOX": str(self.box), "AGENT_INFRA_HOME": str(self.box / "first"),
+        self.env = {"HOME": str(self.user), "PATH": path, "LC_ALL": "en_US.UTF-8", "BOX": str(self.box), "AGENT_INFRA_HOME": str(self.box / "first"),
                     "DOCKER": f"unix://{self.user}/.colima/infra-accept/docker.sock", "DOCKER_HOST": "unix:///wrong"}
 
     def put(self, **files):
@@ -148,7 +155,8 @@ class VmTest(unittest.TestCase):
         broken.parent.mkdir()
         broken.write_text(SCRIPT.read_text(encoding="utf-8").replace('ready ""', '"$nowhere"').replace(
             "$here/../../config", f"{SCRIPT.parents[2]}/config"), encoding="utf-8")
-        done = subprocess.run(["/bin/sh", str(broken), "new"], capture_output=True, text=True, env=self.env)
+        # 复现 macOS 的 sh（Bash 的 POSIX 模式），dash 对未设置变量返回 2。
+        done = subprocess.run(["/bin/bash", "--posix", str(broken), "new"], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("后面的都没有做", done.stderr)
 

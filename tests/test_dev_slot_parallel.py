@@ -659,6 +659,8 @@ def clearance(now, seconds):
             for change in (slow, slower, appears):
                 with self.subTest(change.__name__):
                     carry_hooks.save(short/"arm-intent.json", dict(job=held["short"]["globaljobid"],answer=False), replace=True)
+                    # 粗粒度时间戳和复用的 inode 也要能区分两次写入。
+                    os.utime(short/"arm-intent.json", (now-60, now-60))
                     with patch.object(peers, "short_claim", change):
                         self.assertFalse(guard.waits(held["short"]))
             self.assertEqual(len(calls), 3)
@@ -973,7 +975,7 @@ class SharedCapacity(unittest.TestCase):
             order = dict(self.order, limits=dict(self.limits, cpus=4))
             verified = order, {}, dict(return_by=self.now+400), self.scope["contract"]
             def arm(cores):
-                reserve = dict(cores=cores, protected_threads=[], exclusive_scope="cores")
+                reserve = dict(cores=cores, protected_threads=[], exclusive_scope="cores", root_mib=256)
                 job = "submit@submit#12.0#101"
                 facts, state, others = site_pool.long_sample(verified, reserve, self.root, "arm", job)
                 return site_pool.long_fit(verified, reserve, self.booking, facts, self.root, "arm", job,

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import plistlib
+import sys
 import tempfile
 import threading
 import unittest
@@ -91,6 +92,18 @@ class Base(unittest.TestCase):
         for path in (self.jobs, self.book_dir, base, base / "jobs"):
             path.mkdir()
         (self.jobs / "host.py").write_text(HOST)
+        # 保留 host 的真实容量判断。测试读数来自 seen.json，无需获取 Mach 端口。
+        load = seat.module
+
+        def load_job(path):
+            if path.name == "host.py" and sys.platform != "darwin":
+                with mock.patch("ctypes.CDLL"):
+                    return load(path)
+            return load(path)
+
+        loader = mock.patch.object(seat, "module", load_job)
+        loader.start()
+        self.addCleanup(loader.stop)
         self.mac()
         self.boxes = set()                                      # 通用作业的容器，Docker 是假的
         (self.jobs / "ledger.py").write_text(REAL.read_text(encoding="utf-8") if REAL.exists() else LEDGER)

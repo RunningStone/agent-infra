@@ -24,12 +24,16 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(sites.runtime_source(raw, values), 'start = 100\nsha = "@@PRIOR_POLICY_SHA@@"')
         self.assertEqual(sites.runtime_source(raw, {"BATCH_EPOCH": "100"}),
                          'start = 100\nsha = "@@SHORT_POLICY_CONFIG_SHA@@"')
+        self.assertEqual(sites.runtime_source('int("@@MAC_OPERATOR_UID@@")', {"MAC_OPERATOR_UID": "1001"}), "1001")
 
     def test_rejects_malformed_literal_and_identifiers(self):
         for override in ({"BATCH_EPOCH": "01"}, {"BATCH_EPOCH": "1+2"}, {"RUNTIME_SOLVER_KEY": "not-a-symbol"},
                          {"SHORT_POLICY_CONFIG_SHA_KEY": "MISSING@@"}):
             with self.subTest(override=override), self.assertRaises(resident.Refuse):
                 sites.runtime_source('int("@@BATCH_EPOCH@@")', {"BATCH_EPOCH": "0", **override})
+        for uid in ("", "0", "-1", "01", "1+2", "4294967295"):
+            with self.subTest(uid=uid), self.assertRaises(resident.Refuse):
+                sites.runtime_source('int("@@MAC_OPERATOR_UID@@")', {"MAC_OPERATOR_UID": uid})
 
     def test_every_name_used_is_explained_in_the_example(self):
         plan = self.plan()

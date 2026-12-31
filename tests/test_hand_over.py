@@ -233,6 +233,10 @@ class Whole(Base):
         self.assertRegex(self.said, "ai-job-one 还没归还，最晚 .* UTC 停，约还要 90 分钟")
         self.assertEqual((phase.stored()["phase"], self.platform.look()["mode"]), ("returning", "closed"))
         self.assertEqual(self.watcher(), [])
+        # 同一文件系统时钟刻度内的两次写入也要明确先后，只有新回执才能用于 show。
+        waiting = self.s["state"] / "waiting"
+        after = phase.STATE.stat().st_mtime_ns + 2_000_000_000
+        os.utime(waiting, ns=(after, after))
         self.assertEqual(self.call("show"), 0)
         self.assertIn("约还要 90 分钟", self.said)
         self.assertEqual(self.call("hand-over", "--go", GO), 2)                 # 退到一半不能又交接

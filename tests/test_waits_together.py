@@ -15,7 +15,12 @@ class Together(unittest.TestCase):
         running = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", *names], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for names in ways]
         for names, one in zip(ways, running):
             with self.subTest(names):
-                said = one.communicate(timeout=200)[1]
+                try:
+                    said = one.communicate(timeout=600)[1]
+                except subprocess.TimeoutExpired:
+                    one.kill()
+                    one.communicate()
+                    raise
                 self.assertEqual(one.returncode, 0, said[-3000:])
 
 
