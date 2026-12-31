@@ -1,5 +1,5 @@
 """Offline, serial tests. No SSH, Docker, GUI, real messages, signals or job submissions."""
-from tests.runtime_fixture import RUNTIME
+from tests.runtime_fixture import CONSTANTS, RUNTIME
 import contextlib
 import hashlib
 import importlib.util
@@ -10,10 +10,12 @@ import subprocess
 import os
 from pathlib import Path
 import plistlib
+import re
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 from integration import item07_install as install
 from integration.contracts import metrics
@@ -227,6 +229,25 @@ class LoginTest(unittest.TestCase):
         self.assertIn("推算", panel[0]["title"] + panel[0].get("description", ""))
         hint_key = "RemoteLoginExpiring" if "RemoteLoginExpiring" in notice.HINTS else "NODEBLoginExpiring"
         self.assertIn("推算", notice.HINTS[hint_key])
+
+    def test_development_management_alert_uses_only_fixed_reasons_and_clears(self):
+        rules = (SITE / "monitoring/rules.yml").read_text()
+        for reason in ("route_changed", "budget_exhausted", "budget_invalid"):
+            self.assertIn(reason, rules)
+        self.assertIn("expr: ci_lf_management_blocked == 1", rules)
+        fixed = ("route_changed", "budget_exhausted", "budget_invalid")
+        state = self.home / "state.json"
+        for blocked in (*fixed, "run-address.example", None):
+            state.write_text(json.dumps({"admin_blocked": blocked, "offer_intent": "private-run"}))
+            state.chmod(0o600)
+            with patch.object(collector, "LF_MANAGEMENT", state), patch.object(collector, "resources", return_value={}), \
+                    patch.object(collector, "renewal", return_value={}), patch.object(collector, "login", return_value={}):
+                raw = collector.snapshot(NOW, None).decode()
+            samples = {labels["reason"]: value for name, labels, value in metrics.parse(raw)
+                       if name == "ci_lf_management_blocked"}
+            self.assertEqual(samples, {reason: int(reason == blocked) for reason in fixed})
+            self.assertNotIn("private-run", raw)
+            self.assertNotIn("run-address.example", raw)
 
 
 class RotationTest(unittest.TestCase):
@@ -766,6 +787,25 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.local[0]["name"], "UnknownCritical")
         self.assertNotIn("arbitrary", self.file.read_text())
 
+    def test_akmatori_investigation_warning_is_forwarded_and_rollback_safe(self):
+        inv = firing("ComputeAkmatoriInvestigationFailing", severity="warning")
+        del inv["labels"]["node"]
+        inv["annotations"] = {"summary": "private"}
+        other_warning = firing("ComputeStoragePreviewFailed", severity="warning")
+        self.tick(0, [inv, other_warning])
+        self.assertEqual(self.told(), [("ComputeAkmatoriInvestigationFailing", "firing")])
+        self.tick(10, [inv, other_warning])
+        self.tick(20, [inv, other_warning])
+        self.assertEqual(self.told(), [("ComputeAkmatoriInvestigationFailing", "firing")])
+        self.tick(30, [])
+        self.tick(50, [])
+        self.assertEqual(self.told(), [
+            ("ComputeAkmatoriInvestigationFailing", "firing"),
+            ("ComputeAkmatoriInvestigationFailing", "resolved"),
+        ])
+        self.assertEqual(self.local, self.out)
+        self.assertNotIn("private", self.file.read_text())
+
     def test_queue_failure_is_durable_local_is_immediate(self):
         self.tick(0, [firing()], True)
         self.assertEqual(len(self.local), 1)
@@ -1054,3 +1094,29 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(len(panels), len({panel["id"] for panel in panels}))
         self.assertEqual(set(metrics.referenced(rules.split("  - name: resident")[1])) - metrics.RESIDENT, set())
         self.assertIn("ci_remote_vram_used_bytes", metrics.referenced(json.dumps(panels)))
+
+    def test_dashboard_links_reach_a_served_location(self):
+        from tests.test_proxy_recreate import _match_nginx_location, _parse_nginx_blocks
+
+        config = (SITE / "proxy/default.conf").read_text()
+        servers = _parse_nginx_blocks(config, "server")
+        links = []
+
+        def collect(row):
+            if isinstance(row.get("url"), str):
+                link = urlsplit(row["url"])
+                if link.port in (18760, 18761):
+                    links.append(link)
+            return row
+
+        from integration.render import fill
+        text = (SITE / "monitoring/overview.json").read_text()
+        json.loads(fill(text, CONSTANTS, "overview.json"), object_hook=collect)
+        self.assertTrue(links)
+        for link in links:
+            with self.subTest(url=link.geturl()):
+                server, = [body for _, body in servers if f'$http_host != "127.0.0.1:{link.port}"' in body]
+                matched = _match_nginx_location(server, unquote(link.path) or "/")
+                self.assertIsNotNone(matched)
+                _, body = matched
+                self.assertNotRegex(re.sub(r"\{[^{}]*\}", "", body), r"\breturn\s+[45]\d\d\b")

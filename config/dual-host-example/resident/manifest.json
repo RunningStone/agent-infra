@@ -8,6 +8,16 @@
  },
  "seat_unit_place": "dev-site-units",
  "places": {
+  "akmatori-relay": {
+   "files": {
+    "relay.py": "@engine/runtime/akmatori-relay/relay.py"
+   },
+   "to": "@@GUEST_HOME@@/.local/lib/akmatori-relay",
+   "host": "mac",
+   "inside": "colima",
+   "install": false,
+   "check": false
+  },
   "monitor07": {
    "files": {
     "prometheus.yml": "@site/monitoring/prometheus.yml",
@@ -364,6 +374,7 @@
     "integration/__init__.py": "@engine/integration/__init__.py",
     "integration/contracts/__init__.py": "@engine/integration/contracts/__init__.py",
     "integration/contracts/retention.py": "@engine/integration/contracts/retention.py",
+    "integration/storage_jobs.py": "@engine/integration/storage_jobs.py",
     "integration/storage.py": "@engine/integration/storage.py",
     "integration/storage_inventory.py": "@engine/integration/storage_inventory.py",
     "integration/storage_schedule.py": "@engine/integration/storage_schedule.py",
@@ -379,6 +390,7 @@
     "integration/__init__.py": "@engine/integration/__init__.py",
     "integration/contracts/__init__.py": "@engine/integration/contracts/__init__.py",
     "integration/contracts/retention.py": "@engine/integration/contracts/retention.py",
+    "integration/storage_jobs.py": "@engine/integration/storage_jobs.py",
     "integration/storage.py": "@engine/integration/storage.py",
     "integration/storage_inventory.py": "@engine/integration/storage_inventory.py",
     "site.json": "@site/storage/node-b.json"
@@ -392,6 +404,7 @@
    "files": {
     "cold_renewal.py": "@engine/runtime/recovery/cold_renewal.py",
     "cold_host.py": "@engine/runtime/recovery/cold_host.py",
+    "akmatori_budget_settle.py": "@engine/runtime/recovery/akmatori_budget_settle.py",
     "reboot_watch.py": "@engine/runtime/recovery/reboot_watch.py",
     "reboot_host.py": "@engine/runtime/recovery/reboot_host.py",
     "starts.json": "@site/recovery/starts.json",
@@ -411,7 +424,7 @@
     "local.@@ACCOUNT@@.agent-infra.resident-health.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-health.plist",
     "local.@@ACCOUNT@@.agent-infra.resident-metrics.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-metrics.plist",
     "local.@@ACCOUNT@@.agent-infra.resident-notice.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.resident-notice.plist",
-    "local.@@ACCOUNT@@.agent-infra.storage-preview.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.storage-preview.plist",
+    "local.agent-infra.storage-preview.plist": "@site/resident/launchd/storage-preview.plist",
     "local.@@ACCOUNT@@.agent-infra.dev-slot-mac.plist": "@site/resident/launchd/local.@@ACCOUNT@@.agent-infra.dev-slot-mac.plist"
    },
    "to": "~/Library/LaunchAgents",
@@ -698,6 +711,7 @@
  },
  "hotfix_plain_files": {
   "mac": [
+   "dev-slot-platform/agents.json",
    "dev-slot-platform/platform-cutover.py",
    "dev-slot-platform/routing.json"
   ],

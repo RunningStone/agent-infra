@@ -64,6 +64,7 @@ class Unit:
     """Unit, holder and switch script in one: what the site sees of them."""
     def __init__(self, world):
         self.w, self.identity, self.pid = world, None, 100
+        self.runner_max = 12*GIB
         self.reset()
 
     @property
@@ -91,7 +92,8 @@ class Unit:
     def fenced(self): return self.w.stop
     def boot(self): return "boot-"+str(self.w.boots)
     def box_main(self): return self.identity
-    def runner_limits(self): return {}
+    def runner_limits(self):
+        return dict(pid=77, **{"memory.max": str(self.runner_max), "memory.swap.max": "0", "cpu.max": "400000 100000"})
     def is_operator(self, pid): return True
     def watcher(self): return dict(pid=77, ticks=1)
     def confine(self, identity, cores): need(allowed(cores), "cores")
@@ -988,6 +990,117 @@ class Seat(unittest.TestCase):
         self.returned()
         w.second(100)
         self.assertEqual((len(w.rows()), w.native.sent, w.native.released, w.units), (1, 1, 1, 1))
+
+    def install_new_seat_order(self):
+        w = self.w
+        previous = dict(site="nodeb", generation=GEN, order=digest(w.order), change=w.order["go"])
+        with w.management.transaction() as db:
+            db["admin_budget"] = dict(identity=previous, count=5, at=w.now)
+        # A gate hotfix changes the sealed manifest while retaining the private approval.
+        manifest = b"new switch manifest"
+        Path(w.order["manifest"]).write_bytes(manifest)
+        w.order = dict(w.order, manifest_sha256=digest(manifest))
+        desk_module.ORDER = w.order
+        w.site_restart()
+        w.control_restart()
+        station = w.station
+        station.i.order.update(seat_order_sha256=digest(w.order), change_id=w.order["go"])
+        station.present = mock.Mock(return_value=False)
+        station.exchange = lambda session, identity, argv, raw, seconds, debit: w.wire(argv[-1], raw)
+        del station.ask
+        SiteClient.__init__(station, station._rpc)
+
+    def test_new_seat_order_can_open(self):
+        self.install_new_seat_order()
+        self.assertEqual(self.opened()["state"], "EXECUTING")
+        budget = self.w.management.snapshot()["admin_budget"]
+        self.assertEqual(budget["identity"]["order"], digest(self.w.order))
+        self.assertGreater(budget["count"], 5)
+
+    def test_new_seat_order_resumes_outstanding_offer(self):
+        w = self.w
+        ask = w.station.ask
+
+        def lost_offer(op, **body):
+            response = ask(op, **body)
+            if op == "offer":
+                raise TimeoutError("lost offer reply")
+            return response
+
+        w.ctl("open", "30")
+        with mock.patch.object(w.station, "ask", lost_offer):
+            w.second()
+        self.assertEqual((w.units, w.rows()), (1, {}))
+        offer = w.management.snapshot()["offer_intent"]
+        self.install_new_seat_order()
+        self.assertEqual(w.management.snapshot()["offer_intent"], offer)
+        self.assertEqual(w.until("EXECUTING")["key"]["allocation_id"], offer)
+        self.assertEqual(w.units, 1)
+
+    def test_installation_change_preserves_the_original_cold_removal_intent(self):
+        from lf_custody import Custody
+        from lf_parallel import NATIVE_LEASE
+
+        w, gid = self.w, "submit@submit#18.0#1234"
+        w.ctl("open", "30")
+        w.second()
+        c = w.last()["contract"]
+        row = dict(projection(native_ad(c)), clusterid=18, globaljobid=gid, procid=0,
+                   jobstatus=1, jobleaseduration=NATIVE_LEASE)
+        obs = dict(row=row)
+        r = dict(state="DRAINING", reason="CANCELLED", key=key(c), send_intent=w.now,
+                 exit=dict(writer_gone=True, started_at=None))
+        installed = SimpleNamespace(order={"allow_cancel_cold": True}, pin={"order_sha256": "a"*64})
+        sup = SimpleNamespace(root=w.root, submit_exec=())
+        guard = SimpleNamespace(i=installed, sup=sup, gates=w.management, store=w.store,
+                                now=w.clock, read_authority=None, lock=lambda _: nullcontext())
+        custody = Custody(guard, w.site, w.native)
+        with mock.patch("lf_custody.queue", return_value=[row]), \
+                mock.patch("peers.require_releasable"), mock.patch("lf_custody.subprocess.run") as remove:
+            custody.remove_cold_once(c, r, obs)
+            before = w.management.snapshot()["cold_remove"][gid]
+            installed.pin["order_sha256"] = "b"*64
+            custody.remove_cold_once(c, r, obs)
+            self.assertEqual(w.management.snapshot()["cold_remove"][gid], before)
+            with w.management.transaction() as db:
+                db["cold_remove"][gid]["where"] = "c"*64
+            with self.assertRaisesRegex(Refused, "different removal attempt"):
+                custody.remove_cold_once(c, r, obs)
+            remove.assert_called_once()
+
+    def test_open_seat_renews_and_returns_after_runner_limit_increases(self):
+        w = self.w
+        w.free_mib = (40+16+12)*1024+128                         # opening fits with 12 GiB, but would wait with 16 GiB
+        self.opened()
+        watch_until = w.book()["runs"][w.run()]["watch_until"]
+        w.unit.runner_max = 16*GIB
+        with mock.patch.object(w.unit, "runner_limits", wraps=w.unit.runner_limits) as runner:
+            w.working = 1
+            w.second(45)
+            self.assertEqual(w.last()["state"], "EXECUTING")
+            self.assertGreater(w.book()["runs"][w.run()]["watch_until"], watch_until)
+            runner.assert_not_called()
+            w.working = 0
+            w.ctl("close")
+            w.until("RELEASED")
+            runner.assert_called_once()
+        self.returned()
+        estimate = w.book()["last_free_check"]
+        self.assertTrue(estimate["eligible"])
+        self.assertEqual(estimate["view"]["memory_after"], w.free_mib*MIB-16*GIB)
+
+    def test_return_records_unreadable_runner_without_blocking_free(self):
+        w = self.w
+        self.opened()
+        why = "Runner memory.max cannot be read (PermissionError)"
+        with mock.patch.object(w.unit, "runner_limits", return_value={"note": why}) as runner:
+            w.ctl("close")
+            w.until("RELEASED")
+            runner.assert_called_once()
+        self.returned()
+        estimate = w.book()["last_free_check"]
+        self.assertFalse(estimate["eligible"])
+        self.assertEqual(estimate["reason"], why)
 
     def test_automatic_lane_opens_on_work_only(self):
         w = self.w

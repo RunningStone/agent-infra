@@ -1,0 +1,16 @@
+[Unit]
+Description=Akmatori @@SEAT_ADAPTER@@ bridge to the Mac's loopback-only VibeProxy
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -B %h/.local/lib/@@RELAY_NAME@@/relay.py --listen {listen_ip} --agent {agent_ip} --upstream {upstream_ip}
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=96M
+CPUQuota=15%
+TasksMax=32
+
+[Install]
+WantedBy=default.target

@@ -33,6 +33,13 @@
 
 ### 告警入队格式
 
+   打印出来的是入队那一刻的事。要说它现在还响不响，先核对：
+
+   - 普通的严重告警去 Alertmanager 核。
+   - `ComputeMacGuestStopped` 和 `ComputeMacGuestNotRestarted` 响的时候，Docker 连不上是正常的，用 `mac_guest.py` 核，[命令在这里](REBOOT.md)。打印 `up` 才是已经起来。打印 `dead`、`away`、`coming`，或者退出 1，都当还没好。
+   - `ComputeAlertDeliveryUnavailable` 说的就是 Alertmanager 读不到，还读不到就算还在响。
+   - 远端节点 登录的两条直接提醒主人，不用核。
+
 从标准输入传入单行严格 JSON（不接受未定义字段或自由文本）：
 
 ```json

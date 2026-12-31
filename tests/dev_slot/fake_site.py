@@ -23,7 +23,7 @@ from lf_fixed_cores import threads
 from lf_limits import DROPIN
 from lf_managed_io import ManagedIO
 from lf_policy import SHORT_KEYS, ep_gate
-from lf_protocol import GEN, GIB, LONG, MIB, SHORT, SLOTS, decode, digest, encode, key
+from lf_protocol import GEN, GIB, LONG, SHORT, SLOTS, decode, digest, encode, key
 from lf_site_book import SiteBook
 from lf_site_service import EMPTY, Private, Service
 
@@ -125,7 +125,7 @@ class Host:
         return note("occupancy", 0)
 
     def runner_limits(self):
-        return dict(note="fake")
+        return dict(pid=77, **{"memory.max": str(12*GIB), "memory.swap.max": "0", "cpu.max": "400000 100000"})
 
 
 class EP:
@@ -186,7 +186,7 @@ def layout():
     (ROOT/"gate/98-gate.conf").write_bytes(ep_gate())
     (ROOT/"gate/98-gate.conf").chmod(0o444)
     base = dict(kind="runner_base", run="devslot-runner-remote", contract_sha256=digest("x"), slot="runner", phase="ACTIVE", cores=[], protected_threads=[],
-                memory_peak_bytes=6144*MIB, memory_seen_bytes=0, devices=[], until=4102444800)
+                memory_peak_bytes=6*GIB, memory_seen_bytes=None, devices=[], until=4102444800)
     ledger = dict(site=site_key, revision=1, observed_at=now, booking_sha256=digest(booking(ROOT/"authority/site.json", now)), route_epoch=1, runner_mode="METERED", entries=[base])
     with PatientStore(ROOT/"ledger", ROOT/"site.lock").transaction(initialize=dict(snapshot_v1=ledger, runs={}, admission="MANAGED")):
         pass

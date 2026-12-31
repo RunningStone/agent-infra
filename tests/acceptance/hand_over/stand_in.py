@@ -2,7 +2,7 @@
 """交接隔离试验的替身，只在测试虚拟机的两个容器里用，见 docs/ACCEPTANCE.md。
 
     launchctl <...>      当 Mac 的那个容器里的 launchctl：登记、撤下、查进程号
-    stand_in.py mac      它背后常驻的程序，照登记起进程；同时当开发平台替身，答门、排队和报到
+    stand_in.py mac      它背后常驻的程序，照登记起进程；同时当 开发平台，答门、排队和报到。接了真平台就不当，只在旁边看着它
     stand_in.py site     当远端节点 node-b 的那个容器里的现场服务：收下开位申请，记下来，不真开位"""
 import json
 import os
@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 NOTES = Path.home() / "trial"                   # 替身写下的记录、步骤改的数，都在这里
-CONTROL = "/tmp/launchctl.sock"
+CONTROL = str(Path.home() / "launchctl.sock")
 IDLE = ["/bin/sleep", "infinity"]
 # 真 Mac 上一直在跑的几个：监督器、远端驱动、现有 Runner。这里只占名字和进程号。最后一条让远端节点看得到平台
 ALWAYS = {"local.acceptance.agentinfra.supervisor": IDLE, "local.acceptance.agent-infra.remote-driver": IDLE, "local.agent-infra.mac-runner": IDLE,
@@ -103,6 +103,7 @@ class Platform(BaseHTTPRequestHandler):
 
 
 def mac():
+    import trial_platform                             # 装成 launchctl 的那一份旁边没有它，只在这里用
     entries = {name: Entry(words) for name, words in ALWAYS.items()}
     lock = threading.Lock()
 
@@ -111,8 +112,9 @@ def mac():
             words = json.loads(self.rfile.readline())
             with lock:
                 self.wfile.write(json.dumps(launchctl(entries, words)).encode())
-    for server in (HTTPServer(("127.0.0.1", 18090), Platform), socketserver.UnixStreamServer(CONTROL, Ask)):
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    platform = (trial_platform.follow, note) if trial_platform.WHERE.exists() else (HTTPServer(("127.0.0.1", 18090), Platform).serve_forever,)
+    for run, *words in (platform, (socketserver.UnixStreamServer(CONTROL, Ask).serve_forever,)):
+        threading.Thread(target=run, args=words, daemon=True).start()
     while True:
         with lock:
             for name in [name for name, one in entries.items() if not one.look()]:

@@ -57,7 +57,7 @@ def configure(site):
     places = site.manifest.get("places", {})
     extra = {f"{key}/{name}" for key, entry in places.items() if key.startswith("dev-slot-")
              and isinstance(entry, dict) and entry.get("host") == local and "from" in entry
-             for name in ("platform-cutover.py", "routing.json")
+             for name in ("agents.json", "platform-cutover.py", "routing.json")
              if (site.path / "dev-slot" / key.removeprefix("dev-slot-") / name).is_file()}
     PLAIN_FILES = site.manifest.get("hotfix_plain_files", {local: extra, remote: {f"jobs-{remote}/setup.py"}})
 

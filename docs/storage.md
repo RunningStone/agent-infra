@@ -82,3 +82,15 @@ python3 -B -m integration.storage execute --plan <原预览清单> --digest <完
 ```sh
 /bin/sh tests/storage-sandbox.sh -v
 ```
+
+## 通用作业产物
+
+两端随存储程序安装 `integration/storage_jobs.py`。自动清理必须在批准的节点执行，批准编号和日期须分别匹配 `AUTO_CLEANUP_ITEM` 和 `AUTO_CLEANUP_DATE`。站点变量 `STORAGE_NODE` 与 `STORAGE_JOB_NODE` 分别指定清理节点和调度节点，`JOB_CLEANUP_ITEM` 与 `JOB_CLEANUP_DATE` 锁定本次批准。执行端的 `generic_cleanup_approval` 还须精确匹配 `declared-command`、长短两档、`declared-outputs` 和两种策略。控制端保持只读。先暂停自动清理，更新两端程序与配置，核对 `integration.storage check`、试运行和回执，再恢复原开关。
+
+每日从签发件、提交件和终态归还回执确认身份，核对容器、进程和占用账。只处理已声明且没有打开的普通文件。运行记录、未声明文件、链接和任何证据不全的文件都保留。旧登记不得与通用作业根重叠。短票从运行目录的 `stage/out/job` 读产物，长票按工作目录定位。清理前沿现有 SSH 会话询问控制端，采用最新保留条件，取回项还要核对回执、两端大小和摘要。
+
+`disposable` 可按以上条件回收。`after_days` 从终态和末次写入中较晚的时刻算整天。按业务验收起算但缺少验收时刻的文件继续保留。`protect` 和 `on_pressure` 不参加日常清理。
+
+许可问答最多 10 秒，执行端自发起起保留 15 秒，控制端发出许可后保护 20 秒。逐件隔离，复核身份、占用和开关。许可过期或核对不通过时仅在原路径空闲且内容未变的情况下放回。否则保留隔离件并停下待核。失联后从原回执补记结果，不重放清理。
+
+离线回归可运行 `sh tests/remote-storage-sandbox.sh`。脚本只在临时目录创建合成文件，使用本机 `lsof` 和调度、容器及 SSH 替身。

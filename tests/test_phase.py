@@ -22,7 +22,7 @@ INSTALLED, phase_told = getattr(phase, "installed", None), phase.told
 
 
 class Base(unittest.TestCase):
-    opened = False
+    opened = True
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -36,11 +36,10 @@ class Base(unittest.TestCase):
         patch = mock.patch.object(phase.signal, "signal")
         patch.start()
         self.addCleanup(patch.stop)
-        if self.opened:
-            for name, value in (("HAND_OVER_OPEN", True), ("version", lambda: ("c" * 40, "v9.9.9")), ("installed", lambda private: None)):
-                patch = mock.patch.object(phase, name, value, create=True)
-                patch.start()
-                self.addCleanup(patch.stop)
+        for name, value in (("version", lambda: ("c" * 40, "v9.9.9")), ("installed", lambda private: None), *([] if self.opened else [("HAND_OVER_OPEN", False)])):
+            patch = mock.patch.object(phase, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.steps()
 
     def agreed(self):
@@ -77,7 +76,9 @@ class Base(unittest.TestCase):
 
 
 class LockedTest(Base):
-    """这一版的样子：常量不动，交接锁着。"""
+    """把常量改回 False：又锁上了，已经交接的照样退得回。"""
+
+    opened = False
 
     def test_hand_over_is_refused_and_touches_nothing(self):
         self.steps("one", "two")
@@ -113,9 +114,7 @@ class LockedTest(Base):
 
 
 class OpenedTest(Base):
-    """把常量打开以后的行为，等开放交接那一版用。"""
-
-    opened = True
+    """这一版的样子：常量不动，交接开着。"""
 
     def test_anything_unreadable_is_trial_with_an_empty_list(self):
         good = {"schema": phase.SCHEMA, "phase": "handed-over", "allow": ["a"], "changed_at": 1, "go": "g"}

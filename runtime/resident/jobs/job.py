@@ -9,7 +9,8 @@ job.py cancel RUN              only before it starts
 job.py fetch RUN               the returned files, their digests checked again
 job.py retention RUN [FILE]    show or register how long its products are kept; deletes nothing
 
-job.py work                    one round of the background program that launchd starts; not for teams"""
+job.py work                    one round of the background program that launchd starts; not for teams
+job.py storage-evidence        local evidence for the storage scheduler; not for teams"""
 import base64
 import fcntl
 import hashlib
@@ -46,6 +47,8 @@ PASSED = 180                                        # seconds after which what a
 AGAIN = 60                                          # seconds between two attempts to start a waiting job, and between two looks at a Mac job
 SOON = 30                                           # and between two looks at the shared booking table of NODEB after one that brought nothing
 DONE = ("returned", "failed", "cancelled", "withdrawn")
+STORAGE_GUARD = "nodeb-cleanup-guard.json"
+STORAGE_GUARD_SECONDS = 20
 WITHDRAWN = "没有起跑，因为退回测试期被撤回，请用新的业务键和 Run 重新提交"
 TRIAL_ELSEWHERE, TRIAL_LIMIT = "测试期，请走原入口", "测试期内不支持"
 WAITS = "NODEB 登录在等主人到 Tailscale 点一次"
@@ -141,7 +144,23 @@ class Job:
             row["save_checkpoint_before"] = now["stops_at"] - 30
         if now.get("waiting"):
             row["waiting" if time.time() - now["waiting"]["at"] < PASSED else "waited"] = now["waiting"]        # not looked at for a while: it is about the past
+        cleaned = self.cleanup_view()
+        if cleaned:
+            row["nodeb_cleanup"] = cleaned
         return row
+
+    def cleanup_view(self):
+        if self.row["site"] != "NODEB":
+            return None
+        try:
+            report = load(ROOT / "storage/reports/jobs" / (self.run + ".json"), {})
+            if (report.get("spec_sha256"), report.get("lane")) != (S.digest(self.raw), self.row["lane"]):
+                return None
+            files = report["files"]
+            return {"state": "removed", "reason": "NODEB 产物已按约定清理", "utc": max(row["utc"] for row in files),
+                    "count": len(files), "size_bytes": sum(row["size_bytes"] for row in files), "files": files}
+        except (AttributeError, *ERRORS):
+            return None
 
 
 def listed():
@@ -1152,11 +1171,109 @@ def fetch(job):
     return view
 
 
+def retention_lock(run):
+    return locked(f"runs/{run}/nodeb-cleanup.lock")
+
+
+def wait_for_cleanup(folder):
+    """A granted unlink can finish even if the SSH connection or Mac reader exits."""
+    try:
+        issued = load(folder / STORAGE_GUARD, {"issued_ns": 0})["issued_ns"]
+        elapsed = (time.clock_gettime_ns(time.CLOCK_MONOTONIC) - issued) / 10**9
+        wait = STORAGE_GUARD_SECONDS - max(0, elapsed)    # also holds across a Mac reboot
+    except ERRORS:
+        wait = STORAGE_GUARD_SECONDS
+    if wait > 0:
+        time.sleep(wait)
+        return True
+    return False
+
+
+def storage_evidence(request):
+    """Read the current submitter rule and verify only the requested, previously returned files."""
+    sys.path.insert(0, str(ROOT / "storage"))
+    from integration.storage import (READ, TimeBudgetReached, directory, owned, read_control,
+                                     snapshot, target, verify_digest)
+    from integration.storage_jobs import MAC_SECONDS
+    S.fields(request, ("run", "lane", "spec_sha256", "job", "paths", "permit"), "storage evidence")
+    run, permit = request["run"], request["permit"]
+    need(S.text(run, S.RUN) and type(permit) is bool and request["lane"] in ("short", "long")
+         and S.text(request["spec_sha256"], S.SHA) and type(request["paths"]) is list, "清理证据请求不符")
+    path = HOME / "runs" / run
+    deadline = time.monotonic() + MAC_SECONDS
+    with directory(str(path)) as folder:
+        folder_info = os.fstat(folder)
+        need(owned(folder_info) and not folder_info.st_mode & 0o077, "Mac 作业目录归属未核")
+        guard = retention_lock(run) if permit else None
+        try:
+            need(not permit or guard is not None, "正在修改保留条件，整张单保留")
+            row = read_control("job.json", folder)
+            raw = row["spec"].encode()
+            s = S.parse(raw)
+            need((s["run"], S.digest(raw), row["site"], row["lane"])
+                 == (run, request["spec_sha256"], "NODEB", request["lane"]), "Mac 提交件与 NODEB 不符")
+            try:
+                retention = S.retention(read_control("retention.json", folder)["retention"])
+            except FileNotFoundError:
+                retention = s["retention"]
+            try:
+                state = read_control("state.json", folder)
+            except FileNotFoundError:
+                raise S.Refused("作业还未到终态") from None
+            need(state["state"] in DONE and state.get("job") == request["job"], "Mac 作业尚未结束或仍在取回")
+            receipt = read_control("receipt.json", folder)
+            need((receipt["site"], receipt["lane"], receipt["job"], receipt["state"], receipt["spec"])
+                 == ("NODEB", request["lane"], request["job"], state["state"], S.decode(raw)), "Mac 取回回执与作业不符")
+            names = set(request["paths"])
+            need(names <= {one["path"] for one in s["outputs"] if one["return"]}, "清理请求含未登记取回的产物")
+            copies = {one["path"]: one for one in receipt["returned"]}
+            outputs = {one["path"]: one for one in state.get("outputs", [])}
+            verified, kept = {}, {}
+            eligible = retention["policy"] in ("disposable", "after_days") and retention.get("starts_at") != "business-accepted"
+            for name in sorted(names if eligible else ()):
+                try:
+                    one = copies.get(name)
+                    need(state["state"] == "returned" and one and outputs.get(name) == {**one, "return": True},
+                         "Mac 没有该产物的已核取回证据")
+                    with directory(str(path / "returned/files")) as root, target(root, name) as (parent, leaf):
+                        with os.fdopen(os.open(leaf, READ, dir_fd=parent), "rb") as stream:
+                            before = verify_digest(stream.fileno(), one, deadline)
+                        need(snapshot(os.stat(leaf, dir_fd=parent, follow_symlinks=False)) == snapshot(before),
+                             "Mac 产物在核对时变化")
+                    verified[name] = {"bytes": one["bytes"], "sha256": one["sha256"]}
+                except (ValueError, OSError, TimeBudgetReached) as exc:
+                    kept[name] = str(exc) if isinstance(exc, ValueError) else "Mac 上的产物缺失或无法核对摘要"
+            lease = permit and eligible and not kept
+            if lease:
+                # The guard is shared by separate Python processes, including on macOS with Python 3.9.
+                store(path / STORAGE_GUARD, {"issued_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC)})
+            return dict(ok=True, retention=retention, verified=verified, kept=kept, lease=lease,
+                        guard_seconds=STORAGE_GUARD_SECONDS if lease else 0)
+        finally:
+            if guard is not None:
+                os.close(guard)
+
+
 def retention(job, raw=None):
+    waited = False
     if raw is not None:
         wish = S.retention(S.decode(raw))
-        store(job.path / "retention.json", {"retention": wish, "at": int(time.time()), "deletes": "nothing; registered only"})
-    return {"run": job.run, "registered": load(job.path / "retention.json", {"retention": job.s["retention"]})["retention"], "deleted": False}
+        guard = retention_lock(job.run) if job.row["site"] == "NODEB" else None
+        need(guard is not None or job.row["site"] != "NODEB", "正在核对清理条件，稍后再改保留条件")
+        try:
+            if guard is not None:
+                waited = wait_for_cleanup(job.path)
+            store(job.path / "retention.json", {"retention": wish, "at": int(time.time()), "deletes": "nothing; registered only"})
+        finally:
+            if guard is not None:
+                os.close(guard)
+    answer = {"run": job.run, "registered": load(job.path / "retention.json", {"retention": job.s["retention"]})["retention"], "deleted": False}
+    if waited:
+        answer["notice"] = "登记前正有一次清理在核对，个别文件可能刚清掉，以后面的 nodeb_cleanup 为准。"
+    cleaned = job.cleanup_view()
+    if cleaned:
+        answer["nodeb_cleanup"] = cleaned
+    return answer
 
 
 def given(name):
@@ -1166,6 +1283,13 @@ def given(name):
 def main(words):
     os.umask(0o077)
     need(HERE == Path.home() / "@@RESIDENT_DOTDIR@@" / ROOT.name / "jobs/code" and sys.flags.isolated, "run the installed program with python3 -IBS")
+    if words == ["storage-evidence"]:
+        try:
+            answer = storage_evidence(S.decode(sys.stdin.buffer.read(S.MIB + 1)))
+        except ERRORS as exc:
+            answer = dict(ok=False, reason=str(exc) if isinstance(exc, ValueError) else "保留条件或交付证据读不出")
+        print(json.dumps(answer, ensure_ascii=True), flush=True)
+        return
     for name in ("runs", "keys"):
         (HOME / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     verb, rest = (words[0], words[1:]) if words else (None, [])

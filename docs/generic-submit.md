@@ -121,3 +121,7 @@ ssh <远端节点> /usr/bin/python3 -IBS - check --before < runtime/resident/rem
 /usr/bin/python3 -IBS "${AGENT_INFRA_RESIDENT_ROOT:-$HOME/.agent-infra/resident}/jobs/code/setup.py" worker-check    # 仅控制节点
 /usr/bin/python3 -IBS "${AGENT_INFRA_RESIDENT_ROOT:-$HOME/.agent-infra/resident}/jobs/code/setup.py" selftest-check  # 仅远端节点（自检后 1 小时内）
 ```
+
+## 远端产物
+
+测试期按站点当前名单逐字匹配业务键。远端短票、长票已声明的输出可按[存储清理](storage.md#通用作业产物)回收。要求取回的输出须有本地副本并核准摘要。示例中 `job status`、`job fetch` 和 `job retention` 的 `nodeb_cleanup` 字段给出 UTC 时间、路径、件数和字节数。本地副本仍可取用。

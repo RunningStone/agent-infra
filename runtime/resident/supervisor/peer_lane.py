@@ -5,7 +5,7 @@ import sys
 import time
 from joint import ADMIN,STATE,decode,pinned,encoded,directory
 from coexist import LONG, GEN, need, matches
-from order_model import SLOT, wall
+from order_model import DECLARED_FIELDS, SLOT, wall
 import long_carry as c
 import peers
 import dev_hooks as dev
@@ -131,11 +131,37 @@ def roster(run,sup,active,expect):
     return members,projections
 
 
+def supervisor():
+    from supervisor import JOB_FIELDS, SLOT_FIELDS, Supervisor
+
+    original = JOB_FIELDS.split()
+    fields = list(dict.fromkeys([*original, *DECLARED_FIELDS.values(), "@@NAMESPACE_UPPER@@ShortGrant", "JobLeaseDuration"]))
+    if fields == original:
+        return Supervisor(ADMIN)
+
+    # Keep the selected Supervisor's native query deadline under the queue lock.
+    class EvalSupervisor(Supervisor):
+        def queue(self, exact=None):
+            args = ["-allusers", "-nobatch"]
+            if exact:
+                args.append(exact)
+            return self.rows("condor_q", args, " ".join(fields))
+
+        def rows(self, tool, args, attributes):
+            rows = super().rows(tool, args, attributes)
+            if tool == "condor_status" and attributes == SLOT_FIELDS:
+                slot = dev.SLOTS["nodeb"]
+                if len(rows) == 3 and {row.get("name") for row in rows} == {SLOT, LONG, slot}:
+                    return [row for row in rows if row["name"] != slot]
+            return rows
+
+    return EvalSupervisor(ADMIN)
+
+
 def inspect(run,expect):
-    from supervisor import Supervisor
     active=c.claim()
     try:
-        return roster(run,Supervisor(ADMIN),active,expect)
+        return roster(run,supervisor(),active,expect)
     except Exception as problem:
         if active:
             t,_=active
@@ -151,8 +177,7 @@ def private_view(profile,raw):
         state=decode(raw)
         if state.get("phase")!="closed" or "development" not in (state.get("peer") or {}):
             return state
-        from supervisor import Supervisor
-        sup=Supervisor(ADMIN)
+        sup=supervisor()
         seen=peers.audit(sup,sup.queue(),phase="short")
         peers.development_heartbeat(state,seen)
         need(profile["site"]=="nodeb" and profile["template"]=="@@REMOTE_TEMPLATE@@"
@@ -161,11 +186,10 @@ def private_view(profile,raw):
         return dict(schema="@@NAMESPACE@@.production-active/1",generation=GEN,phase="short-only",
                     observed_at=state["observed_at"],schedd=sup.schedd(),sites={"nodeb":sup.station("nodeb")},
                     job=None,grant_sha256=None)
-    from supervisor import Supervisor
     t,_=active
     need(profile["site"]=="nodeb" and profile["template"]=="@@REMOTE_TEMPLATE@@"
          and heartbeat(t,time.time(),decode(raw)),"no declared short admission")
-    sup=Supervisor(ADMIN)
+    sup=supervisor()
     begin=int(time.time())
     schedd=sup.schedd()
     station=sup.station("nodeb")

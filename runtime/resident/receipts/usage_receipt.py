@@ -48,6 +48,7 @@ LOGIN = ("NODEBLoginExpiring", "NODEBLoginRequired")              # 不是告警
 MEANS = {"ComputeMacGuestStopped": "Mac 的虚拟机停了，队列、监控和 @@DEV_SLOT_OWNER@@ 平台都在里面。重启看护会自动拉起，一天最多两次；用 bootout 停的它不拉",
          "ComputeMacGuestNotRestarted": "虚拟机停了 15 分钟还没起来，要人处理，见 docs/REBOOT.md",
          "ComputeAlertDeliveryUnavailable": "读不到 Alertmanager，但没有查到虚拟机停了。这段时间别的告警送不出来",
+         "ComputeAkmatoriInvestigationFailing": "Akmatori 最近两次调查都失败，或有调查运行超过 30 分钟；请检查转发、模型或凭证",
          "NODEBLoginExpiring": "请告诉主人：NODEB 登录快到期了，这是推算的。到期后要在 Tailscale 再点一次批准",
          "NODEBLoginRequired": "请告诉主人：NODEB 登录在等批准，现在到 Tailscale 点一次。点之前 NODEB 的新作业先等着"}
 STATES = {"returned": "跑完了", "failed": "没跑完", "cancelled": "撤销了", "withdrawn": "被撤回了"}

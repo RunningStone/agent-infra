@@ -81,6 +81,17 @@ groups:
         annotations:
           summary: "Remote node login needs attention."
           remaining_seconds: '{{ printf "%.0f" $value }}'
+      - alert: LFManagementBlocked
+        expr: ci_lf_management_blocked == 1
+        for: 0s
+        labels: {severity: warning, node: mac}
+        annotations:
+          summary: >-
+            Remote development seat management blocked.
+            {{ if eq $labels.reason "route_changed" }}The saved site or generation differs from the installed route.
+            {{ else if eq $labels.reason "budget_exhausted" }}The 24-hour management login budget is exhausted.
+            {{ else if eq $labels.reason "budget_invalid" }}The saved management login budget is invalid.
+            {{ end }}
       - alert: RenewalDeferred
         expr: (ci_renewal_expiry_seconds - time()) and (ci_renewal_deferred == 1 and ci_renewal_latest_start_seconds <= time())
         for: 0s

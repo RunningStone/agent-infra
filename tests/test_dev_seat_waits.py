@@ -27,7 +27,6 @@ from tests import test_dev_seat as seats                         # 在这里导�
 BASE = RUNTIME
 RES = BASE/"resident"
 GIB = 2**30
-FREE = 62*1024+128                                          # MiB：起一个开发位至少要空着的内存
 NOW = time.time
 IMPORTS = ExitStack()
 
@@ -1417,7 +1416,8 @@ class Checked(type("Long", (Long,), {name: None for name in dir(Long) if name.st
     def test_a_seat_that_may_choose_takes_others_and_its_memory_is_kept(self):
         self.w.busy_cores = set()
         self.checked()
-        self.w.free_mib = FREE+self.MEMORY+127                  # 差 1 MiB
+        seat_floor = (40+16)*1024 + self.w.unit.runner_max//(1<<20) + 128
+        self.w.free_mib = seat_floor+self.MEMORY+127            # 差 1 MiB，长票也有 128 MiB 管理增量
         self.w.ctl("open", "5")
         self.w.second(60)
         self.assertEqual((self.places(), self.w.starts), ([], []))

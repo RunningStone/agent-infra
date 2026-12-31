@@ -228,8 +228,10 @@ class Site:
         return "handed-over" if good else "trial"
 
     def order_to(self, host, argv, seconds):
-        done = subprocess.run([*self.ssh(), shlex.join(argv)] if host == "nodeb" else argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=seconds)
-        need(done.returncode == 0, "退出码 %d" % done.returncode)
+        done = subprocess.run([*self.ssh(), shlex.join(argv)] if host == "nodeb" else argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=seconds)
+        said = done.stderr.decode(errors="replace").strip()
+        tail = "：" + said.splitlines()[-1][:200] if said else ""
+        need(done.returncode == 0, "退出码 %d%s" % (done.returncode, tail))
 
     def on_screen(self, words):
         """The last way out when Docker is not there: one line on this Mac's own screen."""
@@ -714,9 +716,11 @@ def afterwards(s, case, now):
     """What nothing starts at a boot by itself and does not belong to the pool. Each is asked for once, and can be asked for twice without harm. One that fails is told, it does not undo the recovery."""
     out, phase = {}, s.phase()
     for row in load(HERE/"after-boot.json", []):
-        if row["phase"] in ("any", phase) and row["host"] in case["what"]:
+        hosts = row["host"] if isinstance(row["host"], list) else [row["host"]]
+        if row["phase"] in ("any", phase) and any(host in case["what"] for host in hosts):
+            target = row["host"] if isinstance(row["host"], str) else hosts[0]
             try:
-                s.order_to(row["host"], row["argv"], row["timeout"])
+                s.order_to(target, row["argv"], row["timeout"])
                 out[row["id"]] = "ok"
             except FAILURES as error:
                 out[row["id"]] = why(error)
@@ -854,6 +858,8 @@ def tick(s, now=None):
         now += int(time.monotonic()-begun)
         if state == "done":
             st["silent"] = 0
+            case.update(state="done", why=words, ended=now, recovered={"go": order["go"], "at": now, "guest_before": good["boots"]["guest"]})
+            save()
             settle(s, st, words)
             remember(s, now)
         elif state in ("under", "busy"):

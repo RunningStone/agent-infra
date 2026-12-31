@@ -27,9 +27,15 @@ class PreviewWatch(unittest.TestCase):
         self.space = {"__name__": "check", "__file__": str(self.home/"check.py")}
         exec(compile(SOURCE.read_text(encoding="utf-8"), "check.py", "exec"), self.space)
         self.checks, self.sent, self.reachable = dict.fromkeys(SEVEN, True), [], True
+        self.db_rows, self.db_ok, self.db_queries = "", True, []
 
     def run_command(self, argv):
-        """只会有一种命令：往 Alertmanager 发。"""
+        """往 Alertmanager 发告警，或只读查 PostgreSQL 的 agent_runs。"""
+        if "psql" in argv:
+            self.db_queries.append(argv)
+            if not self.db_ok:
+                raise OSError("no postgres")
+            return self.db_rows
         if not self.reachable:
             raise OSError("no alertmanager")
         self.sent += json.loads(argv[argv.index("--post-data")+1])
@@ -128,6 +134,61 @@ class PreviewWatch(unittest.TestCase):
         self.play(0, 2, {})
         self.checks["scheduler"] = False
         self.assertEqual((self.minute(2), self.minute(3)), ([], [("ComputeResidentSchedulerUnavailable", "critical", False)]))
+
+    def test_akmatori_investigation_fails_after_two_failures_and_resolves_on_success(self):
+        self.health(START)
+        # 仅一次失败或最近一次为 completed 时不报警
+        for rows in (f"done|failed|{START - 60}\n", f"done|failed|{START - 60}\ndone|completed|{START - 120}\n"):
+            self.db_rows = rows
+            self.assertEqual(self.minute(0), [])
+            self.assertEqual(self.minute(1), [])
+
+        # 最近两次已结束都是 failed：连续两轮检测后发出 warning，持续期间 startsAt 不变，不反复新建
+        self.db_rows = f"done|failed|{START}\ndone|failed|{START - 60}\n"
+        self.assertEqual(self.minute(2), [])
+        self.assertEqual(self.minute(3), [("ComputeAkmatoriInvestigationFailing", "warning", False)])
+        first_start = self.sent[0]["startsAt"]
+        for m in (4, 5):
+            self.health(START + 60 * m)
+            self.assertEqual(self.minute(m), [("ComputeAkmatoriInvestigationFailing", "warning", False)])
+            self.assertEqual(self.sent[0]["startsAt"], first_start)
+
+        # 最近一次成功就恢复
+        self.db_rows = f"done|completed|{START + 360}\ndone|failed|{START}\n"
+        self.assertEqual(self.minute(6), [("ComputeAkmatoriInvestigationFailing", "warning", True)])
+        self.assertEqual(self.sent[0]["startsAt"], first_start)
+        self.assertEqual(self.minute(7), [])
+
+    def test_akmatori_investigation_fails_when_running_over_30_minutes(self):
+        self.health(START)
+        # 不超过 30 分钟（1800 秒）不报警
+        self.db_rows = f"run|running|{START - 1700}\ndone|completed|{START - 2000}\n"
+        self.assertEqual((self.minute(0), self.minute(1)), ([], []))
+
+        # 超过 30 分钟报警；完成后解除
+        self.db_rows = f"run|running|{START - 1801}\ndone|completed|{START - 2000}\n"
+        self.assertEqual(self.minute(2), [])
+        self.assertEqual(self.minute(3), [("ComputeAkmatoriInvestigationFailing", "warning", False)])
+        self.db_rows = f"done|completed|{START + 240}\ndone|completed|{START - 2000}\n"
+        self.assertEqual(self.minute(4), [("ComputeAkmatoriInvestigationFailing", "warning", True)])
+
+    def test_akmatori_investigation_db_error_does_not_false_alert(self):
+        self.health(START)
+        self.db_ok = False
+        self.assertEqual((self.minute(0), self.minute(1)), ([], []))
+        self.db_ok = True
+        self.db_rows = "unexpected|bad|row\n"
+        self.assertEqual((self.minute(2), self.minute(3)), ([], []))
+
+    def test_akmatori_investigation_query_is_readonly_and_excludes_content(self):
+        self.health(START)
+        self.minute(0)
+        argv = self.db_queries[-1]
+        self.assertIn("PGOPTIONS=-c default_transaction_read_only=on", argv)
+        sql = argv[-1]
+        for forbidden in ("error_message", "raw_payload", "title", "events"):
+            self.assertNotIn(forbidden, sql)
+        self.assertIn("public.agent_runs", sql)
 
 
 if __name__ == "__main__":

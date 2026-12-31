@@ -4,6 +4,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+import lf_eval_light
 from lf_booking_put import swap
 from lf_protocol import GEN, encode
 from lf_store import Booking
@@ -30,6 +31,10 @@ def occupancy(ledger, db, now):
     return dict(schema=SCHEMA, generation=GEN, at=now, revision=ledger["revision"], jobs=jobs)
 
 
+def box_empty():
+    return not lf_eval_light.alive(Path(lf_eval_light.GROUP))
+
+
 class SiteBook(Booking):
     """Order of writes: a new or changed step is in the file before the ledger commits, so before any start.
     A finished step leaves the file only once its release is already committed, at the next hold of the lock."""
@@ -43,16 +48,44 @@ class SiteBook(Booking):
             swap(self.path, encode(view), 0o444)
             self.last = view
 
+    def _advertises_jobs(self):
+        published = lf_eval_light.read(self.path, os.geteuid())
+        return bool(published and published["jobs"])
+
+    def _clear_occupancy(self, view, db):
+        """Called under site.lock with the committed ledger, before changing any of its rows."""
+        if view["jobs"] or any(row["state"] != "FREED" for row in db["runs"].values()) or not box_empty():
+            return
+        # A previous publish may have renamed the ledger and then failed to sync its directory.
+        fd = os.open(self.state.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        self.last = None
+        self.write(view)
+
+    def refresh_returned(self):
+        # Skip the lock during ordinary execution. Repeat the checks inside it before writing.
+        if not self._advertises_jobs() or not box_empty():
+            return
+        with super().atomic() as (ledger, db):
+            if self._advertises_jobs():
+                self._clear_occupancy(occupancy(ledger, db, self.clock()), db)
+
     @contextmanager
     def atomic(self, expected_revision=None, *, held=None):
         with super().atomic(expected_revision, held=held) as (ledger, db):
             self.current = db
-            before = occupancy(ledger, db, self.clock())
             try:
-                self.write(before)
-            except OSError as exc:                              # the file goes stale: @@DEFAULT_TEAM@@ then charges the full share
-                self.alert(exc)
-            try:
+                before = occupancy(ledger, db, self.clock())
+                try:
+                    if not before["jobs"] and self._advertises_jobs():
+                        self._clear_occupancy(before, db)
+                    else:
+                        self.write(before)
+                except OSError as exc:                          # the file goes stale: @@DEFAULT_TEAM@@ then charges the full share
+                    self.alert(exc)
                 yield ledger, db
                 after = occupancy(ledger, db, self.clock())
                 kept = {j["run"] for j in after["jobs"]}

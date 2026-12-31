@@ -283,7 +283,6 @@ def preview(order,scope,peers,*,armed=None,probed=None,cid=None,phase="check",jo
     for peer in peers:
         row,protected=long_booking(peer,not starting,data_dev)
         excluded.update(protected)
-        opening["unrealized_cores"]+=1
         rows.append(row)
     already=[cpu for row in rows for cpu in row.cores]
     if starting:
@@ -326,7 +325,6 @@ def preview(order,scope,peers,*,armed=None,probed=None,cid=None,phase="check",jo
     if outcome is not None:
         gaps+=[gap for gap in (admission_gap(order),cfd_gap(order,end)) if gap is not None]
         check=booked(False)
-        check["unrealized_cores"]+=int("long" in roles)
         check["unrealized_data"]+=grants["extra_data_mib"]*MIB
         need(check==opening and time.time()<opening["until"] and
              (not peers or consent(scope,peers,check,end)[1]==seal),"booking changed")
@@ -490,7 +488,6 @@ def long_fit(verified,reserve,opening,observed,data,phase,job,changes,legacy,*,s
     peers=[peer] if peer else []
     held=set(reserve["protected_threads"])
     total=dict(opening)
-    total["unrealized_cores"]+=1
     charge={"extra_root_mib":0,"extra_data_mib":0}
     seal=None
     if peer:

@@ -56,6 +56,7 @@ class RepositoryTest(unittest.TestCase):
         for module_name, rel_script in (
             ("proxy_recreate", "runtime/proxy/recreate.py"),
             ("akmatori_api_recreate", "runtime/operations/recreate_api.py"),
+            ("akmatori_install", "runtime/akmatori-relay/install.py"),
         ):
             script = ROOT / rel_script
             spec = importlib.util.spec_from_file_location(module_name, script)
@@ -71,6 +72,15 @@ class RepositoryTest(unittest.TestCase):
                 if place["host"] in ("mac", "node-a"):
                     with self.subTest(script=rel_script, place=name):
                         self.assertFalse(state.is_relative_to(Path(plan.target[name])), state)
+
+    def test_akmatori_relay_does_not_change_install_or_check_counts(self):
+        plan = self.plan()
+        entry = plan.entries["akmatori-relay"]
+        self.assertEqual((entry["host"], entry["inside"], entry["install"], entry["check"]),
+                         ("mac", "colima", False, False))
+        self.assertEqual((len(plan.places), len(plan.rows), len(plan.looked)), (33, 389, 1))
+        self.assertNotIn("akmatori-relay", {r["place"] for r in plan.rows})
+        self.assertNotIn("akmatori-relay", {r["place"] for r in plan.looked})
 
     def test_the_real_list_and_the_real_steps_fit_together(self):
         """用假的私有值把真清单整套生成一遍，再过一遍安装程序对步骤的检查。"""
@@ -96,6 +106,18 @@ class RepositoryTest(unittest.TestCase):
                 self.assertEqual(plan.sources[key], source)
                 self.assertEqual(plan.content(key), plan.fill(source.read_text(), key).encode())
             self.assertNotEqual(plan.content(f"renewal/{name}"), plan.content(f"supervisor/{name}"))
+
+    def test_platform_runtime_asset_digests_match_the_installed_switch(self):
+        plan = self.plan()
+        slot = ROOT / "config/dual-host-example/dev-slot"
+        routing = json.loads((slot / "platform/routing.json").read_text())
+        switch = slot / "switch"
+        manifest = {name: sha for sha, name in (line.split(maxsplit=1) for line in (switch / "MANIFEST.sha256").read_text().splitlines())}
+        for name in ("hook.py", "takt/SKILL.md"):
+            with self.subTest(asset=name):
+                installed = f"agent/{name}"
+                self.assertEqual(routing["runtimeAssets"]["sha256"][name], manifest[installed])
+                self.assertEqual(manifest[installed], resident.digest(plan.content("dev-slot-switch/" + installed)))
 
     def test_baseline_holds_only_digests_of_known_places(self):
         for key, value in REAL["baseline"].items():

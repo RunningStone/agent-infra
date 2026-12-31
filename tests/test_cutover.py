@@ -184,7 +184,8 @@ class Rules(unittest.TestCase):
         names = re.findall(r"@@([A-Z0-9_]+)@@", data)
         values = {name:"/example/"+name for name in names}
         manifest = json.loads((STEPS.parent/"resident/manifest.json").read_bytes())
-        rows = [{"place":k} for k in manifest["places"] if k!="guest"]
+        rows = [{"place": k} for k, v in manifest["places"].items()
+                if not (isinstance(v, dict) and v.get("install") is False)]
         result = schedule(json.loads(data),manifest["places"],rows,values)
         self.assertEqual(1,sum(item["id"]=="nodeb-ep" for item in result))
         self.assertFalse(any("@@" in str(item) for item in result))

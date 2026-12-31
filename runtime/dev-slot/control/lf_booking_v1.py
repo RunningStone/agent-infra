@@ -7,6 +7,8 @@ from lf_protocol import (MIB, GIB, isint, exact, need, digest, fields, same, val
 from lf_store import Booking
 
 KINDS = {"eval_long": LONG, "eval_short": SHORT, "lf_dev": SLOTS["nodeb"]}
+# The v1 installation papers and initial ledger keep this value for v2.2.12.
+LEGACY_RUNNER_PEAK = 6*GIB
 
 
 def host_guard(facts):
@@ -32,6 +34,16 @@ def mac_exit(c, receipt, unclaimed=False):
 def available(ok, reason):
     if not ok:
         raise Wait(reason)
+
+
+def memory_reservation(row, facts):
+    if row["kind"] == "runner_base":
+        if row["phase"] != "ACTIVE":
+            return 0
+        peak = facts.get("runner_memory_max_bytes")
+        available(isint(peak, 1), "Runner memory.max sample missing or invalid")
+        return peak
+    return max(row["memory_peak_bytes"] - (row["memory_seen_bytes"] or 0), 0)
 
 
 def assess(ledger, booking, facts, now, candidate=None, *, reserved_short=None, registered=False):
@@ -80,7 +92,7 @@ def assess(ledger, booking, facts, now, candidate=None, *, reserved_short=None, 
                 need(ledger["runner_mode"] == "FIXED", "double charging fixed share")
         used = row["memory_seen_bytes"]
         need(isint(row["memory_peak_bytes"]) and (used is None or isint(used)), "memory attribution")
-        ram += max(row["memory_peak_bytes"] - (used or 0), 0)
+        ram += memory_reservation(row, facts)
         devs = set()
         for item in row["devices"]:
             exact(item, "device peak_bytes seen_bytes")
@@ -146,12 +158,10 @@ def assess(ledger, booking, facts, now, candidate=None, *, reserved_short=None, 
 
 def lf_row(c, r, ledger, facts):
     need(ledger["runner_mode"] == "METERED" and same(ledger["route_epoch"], c["route_epoch"]), "route")
-    base, = [e for e in ledger["entries"] if e["kind"] == "runner_base" and e["phase"] == "ACTIVE"]
-    need(same(base["memory_peak_bytes"],6144*MIB)
-         and base["memory_seen_bytes"] in (None,0) and r["runner_scope"]=="SEPARATE",
+    base = [e for e in ledger["entries"] if e["kind"] == "runner_base" and e["phase"] == "ACTIVE"]
+    need(len(base) == 1 and base[0]["memory_seen_bytes"] in (None, 0) and r["runner_scope"] == "SEPARATE",
          "independent Runner reservation")
     ram = c["limits"]["memory_mib"]*MIB
-    need(r["runner_scope"] == "SEPARATE","runner share")
     need(ram > 0 and set(r["cores"]).isdisjoint(r["protected_threads"]), "base share or protected core")
     siblings = set()
     for n in r["cores"]:
@@ -271,6 +281,8 @@ class StationSampler:
                 need(measured["contract_sha256"]==row["contract_sha256"] and
                      type(measured["devices"]) is dict and
                      set(measured["devices"])<={d["device"] for d in row["devices"]},"other reservation")
+            if row["kind"] == "runner_base":
+                continue                                         # preserve the legacy identity written at installation
             if row["phase"]=="RESERVED":
                 row["memory_seen_bytes"]=0
                 for d in row["devices"]:

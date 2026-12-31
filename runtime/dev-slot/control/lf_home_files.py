@@ -9,6 +9,7 @@ import sys
 import time
 
 from lf_protocol import encode,NODEB_POOL,GEN, SHA, SLOTS, isint, valid, same, need, fields, exact, decode, digest
+from lf_booking_v1 import LEGACY_RUNNER_PEAK
 from lf_store import Store, safe_root, protected
 from lf_local_events import SERVICE_END
 from lf_local_events import ReporterBase
@@ -79,7 +80,7 @@ def validate_order(o,profile):
          and isint(o["schedd_start"],1) and all(valid(o[k],SHA) for k in (
             "baseline_sha256","package_sha256","seat_order_sha256","submit_id","cm_id","schedd_address_sha256"))
          and type(o["allow_cancel_cold"]) is bool
-         and same(o["base"],dict(kind="runner_base",memory_peak_bytes=6144*(1<<20))),
+         and same(o["base"],dict(kind="runner_base",memory_peak_bytes=LEGACY_RUNNER_PEAK)),
          "incomplete installation order")
     return o
 
@@ -121,7 +122,7 @@ def build_image():
                route_epoch=1,runner_id="dev-seat-nodeb",fixed_cores=list(NODEB_POOL),
                submit_id=origin["submit_id"],cm_id=origin["cm_id"],schedd_start=plan["schedd_start"],
                schedd_address_sha256=origin["schedd_address_sha256"],seat_order_sha256=digest(raw),
-               base=dict(kind="runner_base",memory_peak_bytes=6144*(1<<20)),
+               base=dict(kind="runner_base",memory_peak_bytes=LEGACY_RUNNER_PEAK),
                priority=0,allow_cancel_cold=True,**hashes)
     return validate_order(order,profile),inventory
 

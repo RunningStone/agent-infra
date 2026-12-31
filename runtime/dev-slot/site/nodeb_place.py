@@ -13,8 +13,8 @@
 Every verb can be repeated, looks before it changes anything and stops at a state it does not know.
 The verbs named ep-old-* also run without any new file on @@REMOTE_NODE@@: python3 -IBS - VERB < nodeb_place.py. Both containers are kept.
 It never deletes a container, a record or anything of another program.
-It never reloads the user manager, nor uses a command that does so by itself: the resident @@DEVSLOT_OWNER@@ Runner has a run-time limit of
-6 GiB, and any reload would put it back to 4 GiB. A unit that was never loaded is read from disk at its first start."""
+It never reloads the user manager or uses a command that does so by itself. A unit that was never loaded is read from disk
+at its first start."""
 import fcntl
 import hashlib
 import json
@@ -549,6 +549,7 @@ def order():
     files = {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(CODE.rglob("*")) if p.is_file() and p.name != "lf_site_pin.py"}
     for folder in ("eval-long/code", "nodeb-eval/code"):
         files.update({str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted((ROOT/folder).glob("*.py"))})
+    # Keep the v1 row and digest for rollback. Admission uses the live cgroup.
     base = dict(kind="runner_base", run="@@DEV_WORKLOAD_PREFIX@@-runner-nodeb", contract_sha256=sha(b"resident Runner, 6 GiB"), slot="runner", phase="ACTIVE", cores=[], protected_threads=[],
                 memory_peak_bytes=6442450944, memory_seen_bytes=0, devices=[], until=4102444800)
     return encode(dict(schema="@@NAMESPACE@@.lf-site-order/1", generation=GEN, site="nodeb", service=["lf_seat_site", "SeatService"], slot="slot3@@@REMOTE_MACHINE@@", cores=seat_cores(),
@@ -640,7 +641,8 @@ def site(allow_seat_reload=False):
     except Stop:
         ctl("stop", SITE)                                       # never repaired by a reload; look at it, then a new unit name
         raise
-    need(runner_state() == before, "tell Home now: the resident Runner changed meanwhile: "+before+" -> "+runner_state())
+    after = runner_state()
+    need(after == before, "tell Home now: the resident Runner changed meanwhile: "+before+" -> "+after)
 
 
 FRESH = 20                                                      # seconds; @@DEFAULT_TEAM@@ believes the occupancy file for as long

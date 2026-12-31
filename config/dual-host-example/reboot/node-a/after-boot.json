@@ -1,13 +1,42 @@
-{
- "schema": "agent-infra.after-boot/1",
- "remote_units": [
-  {
-   "unit": "dev-site.service",
-   "when": "installed"
-  },
-  {
-   "unit": "devslot-watch.service",
-   "when": "handed-over"
-  }
- ]
-}
+[
+ {
+  "id": "lf-site",
+  "host": "nodeb",
+  "phase": "any",
+  "timeout": 150,
+  "argv": [
+   "/usr/bin/python3",
+   "-IBS",
+   "@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/reboot/reboot_host.py",
+   "seats"
+  ]
+ },
+ {
+  "id": "devslot-watch",
+  "host": "nodeb",
+  "phase": "handed-over",
+  "timeout": 60,
+  "argv": [
+   "/usr/bin/python3",
+   "-IBS",
+   "@@NODEB_HOME@@/devslot-runtime/devslot/switch/devslot.py",
+   "watcher",
+   "on"
+  ]
+ },
+ {
+  "id": "akmatori-budget-settle",
+  "host": [
+   "mac",
+   "guest"
+  ],
+  "phase": "any",
+  "timeout": 180,
+  "argv": [
+   "/usr/bin/python3",
+   "-IBS",
+   "@@MAC_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/reboot/akmatori_budget_settle.py",
+   "auto"
+  ]
+ }
+]

@@ -28,7 +28,8 @@ case "$tool $1" in
   "colima stop") ;;
   "memory_pressure -Q") echo "System-wide memory free percentage: $(cat "$STATE/free")%%";;
   "sysctl -n") echo "{ 1.00 $(cat "$STATE/load") 3.00 }";;
-  "lsof "*) cat "$STATE/ports"; [ -s "$STATE/ports" ];;
+  "lsof "*) for word; do case $word in -iTCP:*) grep "^${word#-iTCP:} " "$STATE/ports" | cut -d' ' -f2;; esac; done | grep .;;
+  "ps "*) for pid; do :; done; grep "^$pid " "$STATE/processes" | cut -d' ' -f2- | grep .;;
   "date "*) echo 20900101T000000Z;;
 esac
 '''
@@ -44,7 +45,7 @@ class VmTest(unittest.TestCase):
             path.mkdir(parents=True)
         for name in (".docker/config.json", ".ssh/config", ".colima/ssh_config"):
             (self.user / name).write_text(name, encoding="utf-8")
-        for name in ("docker", "colima", "memory_pressure", "sysctl", "lsof", "date"):
+        for name in ("docker", "colima", "memory_pressure", "sysctl", "lsof", "ps", "date"):
             (tools / name).write_text(TOOL % self.state, encoding="utf-8")
             (tools / name).chmod(0o755)
         # 精简 Linux 根目录可能没有 /etc/alternatives，直接用已安装的 awk 实现。
@@ -54,7 +55,7 @@ class VmTest(unittest.TestCase):
             if awk:
                 (tools / "awk").symlink_to(awk)
         self.ours = [f"/live-{number} {number:064x} 2090-01-01T00:00:00Z 0 running" for number in range(12)]
-        self.put(**{"live.id": "ID-A\n", "test.id": "ID-B\n", "context": "default\n", "profile": "", "free": "57", "load": "4.69", "ports": "",
+        self.put(**{"live.id": "ID-A\n", "test.id": "ID-B\n", "context": "default\n", "profile": "", "free": "57", "load": "4.69", "ports": "", "processes": "",
                     "ours": self.ours, "all": self.everything()})
         self.box = self.user / "agent-infra-accept"
         self.env = {"HOME": str(self.user), "PATH": path, "LC_ALL": "en_US.UTF-8", "BOX": str(self.box), "AGENT_INFRA_HOME": str(self.box / "first"),
@@ -177,13 +178,32 @@ class VmTest(unittest.TestCase):
         self.stopped("已经有了")
         self.assertEqual(list(outside.iterdir()), [])
         self.box.unlink()
-        for name, text, reason in (("profile", "infra-accept Running\n", "别用别人的"), ("ports", "someone LISTEN\n", "有人在用"),
-                                   ("free", "39", "内存空闲 39%"), ("free", "", "内存空闲 读不到%"), ("load", "14.01", "平均负载"), ("load", "", "平均负载")):
+        for name, text, reason in (("profile", "infra-accept Running\n", "别用别人的"), ("free", "39", "内存空闲 39%"), ("free", "", "内存空闲 读不到%"),
+                                   ("load", "14.01", "平均负载"), ("load", "", "平均负载")):
             before = (self.state / name).read_text(encoding="utf-8")
             self.put(**{name: text})
             self.stopped(reason)
             self.put(**{name: before})
         self.assertEqual(list(self.user.glob("infra-accept-live.*")), [])
+
+    def test_only_the_live_machine_may_hold_the_two_ports(self):
+        """线上的 proxy 平时就占着 18760 和 18761，由线上那台虚拟机的 ssh 转发出来。别的程序占着，或者说不清是谁，就停。"""
+        live = f"41 ssh: {self.user}/.colima/_lima/colima/ssh.sock [mux]   \n"
+        for why, processes in (("别的程序", live + "42 python3 -m http.server 18761\n"), ("另一台虚拟机的转发", live + "42 " + live[3:].replace("/colima/", "/colima-other/")),
+                               ("刚退出，ps 回空", live)):
+            with self.subTest(why):
+                self.put(ports="18760 41\n18761 42\n", processes=processes)
+                self.stopped("18761 有线上以外的程序在用：42")
+                self.assertFalse(self.box.exists())
+                self.assertEqual(list(self.user.glob("infra-accept-live.*")), [])
+        for ports, held in (("18760 41\n18761 41\n", 2), ("", 0)):
+            with self.subTest(held=held):
+                self.setUp()
+                self.put(ports=ports, processes=f"41 ssh: {self.user}/.colima/_lima/colima/ssh.sock [mux]   \n")
+                done = self.vm("new")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(re.findall(r"(\d+) 线上占着，测试机里要用网页入口就换别的端口", done.stdout), ["18760", "18761"][:held])
+                self.assertTrue((self.box / "engine.id").exists())
 
     def test_what_changed_while_starting_stops_it(self):
         changed = "\\n".join([*self.ours[:-1], self.ours[-1].replace(" 0 running", " 1 running")])

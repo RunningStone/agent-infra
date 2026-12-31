@@ -5,6 +5,7 @@ import json
 import os
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -738,7 +739,7 @@ class SharedCapacity(unittest.TestCase):
         lock = root/"eval-long/site.lock"
         lock.touch(mode=0o600)
         self.now = int(time.time())
-        self.mem = 63*self.G
+        self.mem, self.runner_peak = 63*self.G, 6*self.G
         self.limits = dict(cpus=2, memory_mib=8192, disk_mib=512, seconds=120)
         self.order = dict(run="eval-run-011", limits=self.limits)
         self.scope = dict(run=self.order["run"], limits=self.limits, contract="b"*64)
@@ -749,9 +750,9 @@ class SharedCapacity(unittest.TestCase):
         self.booking = dict(schema="agentinfra.eval-bookings/1", until=self.now+900, observed_at=self.now,
                             unrealized_memory=0, unrealized_cores=0, unrealized_root=0, unrealized_data=0,
                             io_ceiling_pct=90, peer_clearance="e920")
-        base = dict(kind="runner_base", run="runner-base", memory_seen_bytes=0, memory_peak_bytes=6*self.G,
-                    cores=[], protected_threads=[], devices=[], slot="", phase="ACTIVE", until=self.now+900,
-                    contract_sha256="a"*64)
+        base = dict(kind="runner_base", run="devslot-runner-nodeb", memory_seen_bytes=None, memory_peak_bytes=6*self.G,
+                    cores=[], protected_threads=[], devices=[], slot="runner", phase="ACTIVE", until=4102444800,
+                    contract_sha256=digest(b"resident Runner, 6 GiB"))
         ledger = dict(site="nodeb", route_epoch=1, runner_mode="METERED", revision=0, observed_at=self.now,
                       booking_sha256=digest(self.booking), entries=[base])
         store = PatientStore(root/"lf-site/ledger", lock)
@@ -770,6 +771,8 @@ class SharedCapacity(unittest.TestCase):
                              lambda run:True, "1:1", lambda path:"1:1")
         self.sample = SiteSampler(lambda s:lambda ledger:(s.booked(False), s.facts(root)), source,
                                   lambda now:dict(self.booking), evidence, self.clock, lambda now,until:set(self.held))
+        self.host = SimpleNamespace(runner_limits=lambda: {"memory.max": str(self.runner_peak), "memory.swap.max": "0"})
+        self.alert = Mock()
         (root/"app.slice").mkdir()                              # the user manager is there and has no seat unit: nothing of a seat is alive
         stack.enter_context(patch.object(lf_eval_light, "GROUP", str(root/"app.slice"/lf_eval_light.UNIT)))
         light = lf_eval_light.EvalLight(pool, site_pool.FIXED, path, lambda:"c"*64, clock=self.clock)
@@ -788,7 +791,161 @@ class SharedCapacity(unittest.TestCase):
     def seat(self, existing=False):
         from lf_booking_v1 import reserve
         with self.book.atomic() as (ledger, db):
-            return reserve(ledger, self.c, self.res, self.sample, self.clock, existing)
+            return reserve(ledger, self.c, self.res, self.opening_sample, self.clock, existing)
+
+    def opening_sample(self, ledger):
+        from lf_site_service import Service
+        return Service.opening_sample(self, ledger)
+
+    def live_runner(self):
+        """Real cgroup file reads. The user manager and /proc belong to the stand-in."""
+        import lf_site_host
+        group = "/app.slice/"+lf_site_host.RUNNER
+        cg = self.root/"cg"
+        self.runner_group = cg/group[1:]
+        self.runner_group.mkdir(parents=True)
+        self.runner_unit = Mock(return_value=dict(LoadState="loaded", ActiveState="active", MainPID="142", ControlGroup=group))
+        self.runner_process = Mock(return_value=dict(pid=142, ticks=10))
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.multiple(lf_site_host, CG=cg, show=self.runner_unit))
+        stack.enter_context(patch.object(lf_site_host.ipc, "process", self.runner_process))
+        stack.enter_context(patch.object(lf_site_host.Host, "group_of", return_value=group))
+        self.host = lf_site_host.Host(self.root, self.root, "")
+        (self.runner_group/"memory.max").write_text(str(12*self.G)+"\n")
+        (self.runner_group/"memory.swap.max").write_text("0\n")
+        (self.runner_group/"cpu.max").write_text("400000 100000\n")
+
+    def test_live_runner_limit_at_last_byte_on_offer_and_arm(self):
+        self.live_runner()
+        cap = self.runner_group/"memory.max"
+        base_before = self.book.state.read()["snapshot_v1"]["entries"][0]
+        for gib in (12, 6, 16):
+            with self.subTest(gib=gib):
+                cap.write_text(str(gib*self.G)+"\n")
+                self.mem = (40+16+gib)*self.G + self.HOUSE - 1
+                self.refused_offer("memory after reservations")
+                with self.assertRaisesRegex(Wait, "memory after reservations"):
+                    self.seat()
+                self.mem += 1
+                self.assertEqual(self.offer()["cores"], list(site_pool.FIXED))
+                # Change the limit after the offer. An arm must recheck.
+                cap.write_text(str((gib+1)*self.G)+"\n")
+                before = self.book.state.read()
+                with self.assertRaisesRegex(Wait, "memory after reservations"):
+                    self.seat()
+                self.assertEqual(self.book.state.read(), before)
+                cap.write_text(str(gib*self.G)+"\n")
+                self.assertEqual(self.seat()["memory_after"], 40*self.G)
+                cap.write_text(str((gib+1)*self.G)+"\n")
+                with self.assertRaisesRegex(Wait, "memory after reservations"):
+                    self.seat(existing=True)
+                self.assertEqual(self.book.state.read()["snapshot_v1"]["entries"][-1], base_before)
+                with self.book.atomic() as (ledger, _):
+                    ledger["entries"].remove(next(r for r in ledger["entries"] if r["kind"] == "lf_dev"))
+
+    def test_runner_limit_failures_refuse_offer_and_arm_with_reason(self):
+        self.live_runner()
+        self.mem = 100*self.G
+        maximum, swap = (self.runner_group/name for name in ("memory.max", "memory.swap.max"))
+        def refuses(why):
+            self.refused_offer(why)
+            before = self.book.state.read()
+            with self.assertRaisesRegex(Wait, why):
+                self.seat()
+            self.assertEqual(self.book.state.read(), before)
+            where, exc = self.alert.call_args.args
+            self.assertEqual(where, "runner-admission")
+            self.assertRegex(str(exc), why)
+
+        read_text = Path.read_text
+
+        def denied(path, *args, **kwargs):
+            if path == maximum:
+                raise PermissionError("cgroup")
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", denied):
+            refuses(r"Runner memory\.max cannot be read \(PermissionError\)")
+        for path, invalid, why in (
+            (maximum, None, r"Runner memory\.max cannot be read"),
+            (maximum, "max", r"Runner memory\.max is unlimited"),
+            (maximum, "0", r"Runner memory\.max is 0"),
+            (maximum, "", r"Runner memory\.max is not a valid byte count"),
+            (maximum, "no number", r"Runner memory\.max is not a valid byte count"),
+            (swap, None, r"Runner memory\.swap\.max cannot be read"),
+            (swap, "max", r"Runner memory\.swap\.max must be 0"),
+            (swap, "1", r"Runner memory\.swap\.max must be 0"),
+        ):
+            with self.subTest(file=path.name, value=invalid):
+                original = path.read_text()
+                if invalid is None:
+                    path.unlink()
+                else:
+                    path.write_text(invalid)
+                refuses(why)
+                path.write_text(original)
+
+        self.runner_unit.side_effect = PermissionError("systemctl")
+        refuses("Runner unit cannot be read")
+        self.runner_unit.side_effect = subprocess.CalledProcessError(1, "systemctl", output=b"LoadState=not-found\n")
+        refuses("Runner unit not found")
+        self.runner_unit.side_effect = None
+        with patch.dict(self.runner_unit.return_value, LoadState="not-found"):
+            refuses("Runner unit not found")
+        with patch.dict(self.runner_unit.return_value, MainPID="0", ActiveState="inactive"):
+            refuses("Runner main process not running")
+        with patch.dict(self.runner_unit.return_value, ControlGroup="/"):
+            # The main process is present, but this is the host root cgroup.
+            refuses("Runner control group is missing or invalid")
+        self.runner_process.side_effect = lambda pid: None
+        refuses("Runner main process not running")
+        for operation in (self.offer, self.seat):
+            self.runner_process.side_effect = [self.runner_process.return_value, None]
+            with self.assertRaisesRegex(Wait, "Runner main process disappeared"):
+                operation()
+
+    def test_runner_cpu_limit_is_reported_but_never_gates_opening(self):
+        self.live_runner()
+        self.mem = 100*self.G
+        cpu = self.runner_group/"cpu.max"
+        for limit in ("400000 100000", "max 100000"):
+            cpu.write_text(limit+"\n")
+            self.assertEqual(self.host.runner_limits()["cpu.max"], limit)
+            self.assertEqual(self.offer()["cores"], list(site_pool.FIXED))
+        cpu.unlink()
+        self.assertIn("cpu_note", self.host.runner_limits())
+        self.assertEqual(self.offer()["cores"], list(site_pool.FIXED))
+        self.seat()
+
+    def test_older_booking_reader_can_reserve_with_the_same_runner_row(self):
+        from lf_booking_v1 import phase
+        self.live_runner()
+        self.mem = (40+16+12)*self.G + self.HOUSE
+        old_snapshot = self.book.state.read()["snapshot_v1"]
+        self.assertEqual(self.seat()["memory_after"], 40*self.G)
+        with self.book.atomic() as (ledger, _):
+            for state in ("ACTIVE", "EXITING", "RETAINED"):
+                phase(ledger, self.c, state)
+        old_module = {}
+        # The pre-upgrade booking code is frozen so source archives also test rollback.
+        prior = Path(__file__).with_name("dev_slot") / "legacy_booking.py"
+        text = prior.read_text()
+        for key, value in CONSTANTS.items():
+            text = text.replace(f"@@{key}@@", value)
+        exec(compile(text, str(prior), "exec"), old_module)
+        self.mem = (40+16+6)*self.G + self.HOUSE
+
+        def sample_v225(ledger):
+            booking, facts = self.sample(ledger)
+            return booking, dict(facts, manager_cores=1)
+
+        with self.book.atomic() as (ledger, _):
+            runner, = [row for row in ledger["entries"] if row["kind"] == "runner_base"]
+            self.assertEqual(runner, old_snapshot["entries"][0])
+            c = dict(self.c, allocation_id="seat-after-rollback")
+            view = old_module["reserve"](ledger, c, self.res, sample_v225, self.clock)
+            self.assertEqual(view["memory_after"], 40*self.G)
 
     def short(self, write=False, peers=(), **kw):
         from protected_io import save
@@ -993,17 +1150,20 @@ class SharedCapacity(unittest.TestCase):
                     self.assertTrue(view["gaps"])
                     self.assertNotIn("seat_wait", view)
 
-    def test_long_survey_and_fresh_arm_avoid_seat_and_report_shortage(self):
+    def long_survey(self, cpus):
         import long_resources
-        self.seat()
-        self.mem = 96*self.G
         with patch.object(sys, "path", [str(RES/"shared"), str(RES/"jobs"), *sys.path]):
             receive = runpy.run_path(str(RES/"remote/jobs/code/receive.py"))
         with patch.multiple(long_resources, WORK=self.root, booked=lambda active:dict(self.booking), sibling_set=self.siblings), \
                 patch.dict(receive["survey"].__globals__, site_pool=lambda:site_pool, directory=lambda path,uid:path):
-            picked = receive["survey"]({"cpus":4})["cores"]
-            self.assertEqual(len(picked), 4)
-            self.assertTrue(set(picked).isdisjoint([*site_pool.FIXED, *self.res["protected_threads"]]))
+            return receive["survey"]({"cpus":cpus})["cores"]
+
+    def test_long_survey_and_fresh_arm_avoid_seat_and_report_shortage(self):
+        self.seat()
+        self.mem = 96*self.G
+        picked = self.long_survey(4)
+        self.assertEqual(len(picked), 4)
+        self.assertTrue(set(picked).isdisjoint([*site_pool.FIXED, *self.res["protected_threads"]]))
         with site_pool.transaction():
             order = dict(self.order, limits=dict(self.limits, cpus=4))
             verified = order, {}, dict(return_by=self.now+400), self.scope["contract"]
@@ -1018,6 +1178,42 @@ class SharedCapacity(unittest.TestCase):
                 self.assertEqual(arm([n,*picked[1:]]), [site_pool.SEAT_CORES])
             self.mem = 63*self.G
             self.assertIn("memory-floor-40GiB", arm(picked))
+
+    def test_long_resources_fit_the_last_four_cores_beside_seat_and_short(self):
+        """只验 NODEB 现场资源门。短票在跑时，Mac 照旧让新长票等待。"""
+        import long_resources
+        from lf_booking_v1 import phase
+        self.mem = 200*self.G
+        self.take(self.offer())
+        with self.book.atomic() as (ledger, _):
+            phase(ledger, self.c, "ACTIVE")
+        short = self.short(write=True)
+        self.assertEqual((short["gaps"], short["chosen"]), ([], [1,3]))
+        self.busy.update(short["chosen"])
+        cores = self.long_survey(4)
+        self.assertEqual(cores, [6,7,8,9])
+        self.long_ticket(cores=cores)
+        order, _, grant, contract = self.longs[self.LONG]
+        verified = order, {}, dict(grant, reservation_sha256="a"*64), contract
+        reserve = dict(self.reserve, peer_clearance=self.booking["peer_clearance"])
+
+        def assess(step):
+            job = None if step == "check" else "submit@submit#12.0#101"
+            with patch.multiple(long_resources, WORK=self.root, proof=lambda _:reserve,
+                                sibling_set=self.siblings, booked=site_pool.booked), site_pool.transaction():
+                return long_resources.assess(verified, phase=step, job=job)["gaps"]
+
+        for step in ("check", "arm", "start"):
+            self.assertEqual(assess(step), [])
+        # A core already promised to a signed ticket still has to fit too.
+        with patch.dict(self.booking, unrealized_cores=1):
+            with self.assertRaisesRegex(ValueError, "idle-physical-cores"):
+                self.long_survey(4)
+            self.assertEqual(assess("start"), ["idle-physical-cores"])
+        self.busy.add(9)
+        with self.assertRaisesRegex(ValueError, "idle-physical-cores"):
+            self.long_survey(4)
+        self.assertEqual(set(assess("start")), {"idle-physical-cores", "reserved-cores-busy"})
 
     def test_seat_keeps_eval_priority_and_disk_floors(self):
         self.mem = 96*self.G
@@ -1039,7 +1235,8 @@ class SharedCapacity(unittest.TestCase):
     def test_offer_uses_live_eval_and_never_opens_box_before_fit(self):
         import lf_site_service
         private = dict(offers={},box=None)
-        service = SimpleNamespace(offering=threading.Lock(), book=self.book, clock=self.clock, sample=self.sample, open_box=Mock(),
+        service = SimpleNamespace(offering=threading.Lock(), book=self.book, clock=self.clock, sample=self.sample,
+                opening_sample=self.opening_sample, open_box=Mock(),
                 private=SimpleNamespace(read=lambda:private, change=lambda:nullcontext(private)))
         service.offer = partial(lf_site_service.Service.offer, service)
         body = dict(run=self.c["allocation_id"],limits=self.c["limits"])
@@ -1103,7 +1300,7 @@ class SharedCapacity(unittest.TestCase):
         import lf_site_service
         self.private = dict(offers={}, box=None)
         self.opened = Mock()
-        service = SimpleNamespace(book=self.book, clock=self.clock, sample=self.sample, open_box=self.opened,
+        service = SimpleNamespace(book=self.book, clock=self.clock, sample=self.sample, opening_sample=self.opening_sample, open_box=self.opened,
                                   private=SimpleNamespace(read=lambda:self.private, change=lambda:nullcontext(self.private)))
         with patch.object(lf_site_service, "seat_pool", lambda:lf_site_service.POOL):
             return lf_site_service.Service.offer(service, dict(run=run or self.c["allocation_id"], limits=self.c["limits"]))
@@ -1132,18 +1329,21 @@ class SharedCapacity(unittest.TestCase):
         self.assertEqual((view["gaps"], self.short_start(view["chosen"])), ([], []))
         self.assertFalse(self.threads(view["chosen"]) & seat)
         # The long one alone.
-        self.long_ticket()
+        long_cores = (6,7,8,9)
+        self.long_ticket(cores=long_cores)
         self.assertEqual((self.long_gaps()["gaps"], self.long_gaps("start")["gaps"]), ([], []))
         # The long one runs, then the short one comes beside both.
-        self.busy |= {1,3}
+        self.busy.update(long_cores)
         ref = dict(role="long", run=self.LONG, contract="d"*64, job="submit@submit#12.0#101")
-        row = site_pool.Booking("long", self.LONG, (1,3), 4096*(1<<20)+self.HOUSE, 1<<30, 0)
+        row = site_pool.Booking("long", self.LONG, long_cores, 4096*(1<<20)+self.HOUSE, 1<<30, 0)
         with patch.multiple(site_pool, long_booking=lambda *a:(row, []),
                             consent=lambda *a,**k:(dict(extra_root_mib=0,extra_data_mib=0,protected_threads=[]),"5"*64)):
             view = self.short(peers=[ref])
-            self.assertEqual((view["gaps"], len(view["chosen"])), ([], 2))
+            self.assertEqual((view["gaps"], view["chosen"]), ([], [1,3]))
             self.assertEqual(self.short_start(view["chosen"], [ref]), [])
-            groups = [seat, self.threads((1,3)), self.threads(view["chosen"])]
+            with patch.dict(self.booking, unrealized_cores=1):
+                self.assertEqual(self.short(peers=[ref])["gaps"], ["idle-physical-cores"])
+            groups = [seat, self.threads(long_cores), self.threads(view["chosen"])]
             self.assertEqual(len(set().union(*groups)), sum(map(len, groups)))
         self.seat(existing=True)
 
@@ -1211,13 +1411,13 @@ class SharedCapacity(unittest.TestCase):
             view = dict(self.short(), facts={}, booked={})
             site_runner.workflow_gates(workflow, order, view)
         self.assertIn("external peer: no window yet", view["gaps"])
-        self.mem = 40*self.G + 6*self.G + (16384<<20)+self.HOUSE + (4096<<20)+self.HOUSE - 1
+        self.mem = 40*self.G + self.runner_peak + (16384<<20)+self.HOUSE + (4096<<20)+self.HOUSE - 1
         self.refused_offer("memory after reservations")
         self.mem += 1
         self.assertEqual(self.offer()["cores"], [0,2,4,5])
 
     def test_the_seat_that_comes_later_waits_for_the_last_byte_and_eval_stays(self):
-        need = 40*self.G + 6*self.G + (16384<<20)+self.HOUSE + (8192<<20)+self.HOUSE        # 6 GiB: the standing Runner's share
+        need = 40*self.G + self.runner_peak + (16384<<20)+self.HOUSE + (8192<<20)+self.HOUSE
         self.mem = 200*self.G
         view = self.short(write=True)
         self.busy = set(view["chosen"])
@@ -1228,7 +1428,7 @@ class SharedCapacity(unittest.TestCase):
         self.assertEqual(self.offer()["coexist"], [self.order["run"]])
 
     def test_a_signed_ticket_that_has_not_begun_is_charged_first(self):
-        base = 40*self.G + 6*self.G + (16384<<20)+self.HOUSE
+        base = 40*self.G + self.runner_peak + (16384<<20)+self.HOUSE
         run = "eval-next-001"
         (self.root/"nodeb-eval/authority/approvals"/run).mkdir()
         self.signed[run] = dict(run=run, limits=self.limits), dict(not_after=self.now+300), {}, {}
@@ -1249,7 +1449,7 @@ class SharedCapacity(unittest.TestCase):
 
     def test_a_signed_long_ticket_keeps_its_named_cores_and_they_are_charged_once(self):
         self.long_ticket(cores=(0,1,3,9))
-        base = 40*self.G + 6*self.G + (16384<<20)+self.HOUSE
+        base = 40*self.G + self.runner_peak + (16384<<20)+self.HOUSE
         self.mem = base+(4096<<20)+self.HOUSE-1
         self.refused_offer("memory after reservations")
         self.mem += 1
@@ -1259,7 +1459,7 @@ class SharedCapacity(unittest.TestCase):
         self.assertEqual(offer["cores"], [2,4,5,6])
         self.busy.add(2)
         self.refused_offer("not enough free cores")
-        self.busy = {8}                                         # a long ticket still asks for one more than its own
+        self.busy.remove(2)
         self.take(offer)
         self.seat(existing=True)
         self.assertEqual(self.long_gaps()["gaps"], [])          # and beside the seat it still starts on the cores it was signed for
@@ -1389,31 +1589,25 @@ class SharedCapacity(unittest.TestCase):
         self.seat(existing=True)
 
     def test_ten_and_eleven_stay_unallocated_and_original_on_them_does_not_fail(self):
-        import lf_site_service, long_resources
+        import lf_site_service
         self.mem = 200*self.G
-        with patch.object(sys, "path", [str(RES/"shared"), str(RES/"jobs"), *sys.path]):
-            receive = runpy.run_path(str(RES/"remote/jobs/code/receive.py"))
-        def survey(cpus=1):
-            with patch.multiple(long_resources, WORK=self.root, booked=lambda active:dict(self.booking), sibling_set=self.siblings), \
-                    patch.dict(receive["survey"].__globals__, site_pool=lambda:site_pool, directory=lambda path,uid:path):
-                return receive["survey"]({"cpus":cpus})["cores"]
         # When 0-9 are all busy and only 10, 11 are idle, dev seat, short and long all wait.
         self.busy = set(range(10))
         self.refused_offer("not enough free cores")
         self.assertEqual(self.short(write=False)["gaps"], ["idle-physical-cores"])
         with self.assertRaisesRegex(ValueError, "idle-physical-cores"):
-            survey(1)
+            self.long_survey(1)
         # Resident/original work holding 10/11 (22/23) neither errors nor blocks 0-9; losing primary core 5 takes fallback 6.
         self.busy = {5}
         self.held = {10, 11, 22, 23}
         offer = self.offer()
         self.assertEqual(offer["cores"], [0, 2, 4, 6])
-        self.assertEqual(survey(2), [8, 9])
+        self.assertEqual(self.long_survey(2), [8, 9])
         # When team-alpha files differ or FOLLOW_POOL is false, lf_site_service opens no seat and states what it waits for.
         with patch.object(lf_site_service, "ROOT", self.root):
             with self.assertRaisesRegex(Wait, "waiting for team-alpha programs of this release before opening a seat:"):
                 lf_site_service.Service.offer(
-                    SimpleNamespace(book=self.book, clock=self.clock, sample=self.sample, open_box=Mock(),
+                    SimpleNamespace(book=self.book, clock=self.clock, sample=self.sample, opening_sample=self.opening_sample, open_box=Mock(),
                                     private=SimpleNamespace(read=lambda:dict(offers={}, box=None), change=Mock())),
                     dict(run=self.c["allocation_id"], limits=self.c["limits"]))
 

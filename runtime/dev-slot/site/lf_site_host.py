@@ -12,7 +12,7 @@ from lf_fixed_cores import UNIT, threads
 from lf_limits import cgroup_view
 from lf_memory import read_sample
 from lf_policy import GATE
-from lf_protocol import MIB, SLOTS, Refused, Wait, decode, digest, fields, need, valid
+from lf_protocol import MIB, SLOTS, Refused, Wait, decode, digest, fields, isint, need, valid
 
 RUNNER = "@@REMOTE_RUNNER_SERVICE@@"
 OUTSIDE = (RUNNER, "devslot", "lf-dev")                          # programs of these units may not use the managed entry
@@ -33,6 +33,25 @@ def systemctl(*words, timeout=8):
 def show(unit):
     keys = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "NeedDaemonReload", "FragmentPath", "ActiveEnterTimestampMonotonic", "InvocationID")
     return dict(x.split("=", 1) for x in systemctl("show", unit, "--property="+",".join(keys)).splitlines())
+
+
+def runner_memory_limit(limits):
+    """The full configured peak to reserve for a new seat, in bytes."""
+    if "note" in limits:
+        raise Wait(limits["note"])
+    maximum = limits.get("memory.max", "")
+    if maximum == "max":
+        raise Wait("Runner memory.max is unlimited (max)")
+    if not (maximum.isascii() and maximum.isdecimal() and len(maximum) <= 19):
+        raise Wait("Runner memory.max is not a valid byte count")
+    peak = int(maximum)
+    if peak == 0:
+        raise Wait("Runner memory.max is 0")
+    if not isint(peak, 1):
+        raise Wait("Runner memory.max is out of range")
+    if limits.get("memory.swap.max") != "0":
+        raise Wait("Runner memory.swap.max must be 0")
+    return peak
 
 
 class Host:
@@ -57,8 +76,9 @@ class Host:
         """The seat owns its sub-tree (Delegate=yes), so its main process may sit one group further down."""
         return path == unit or path.startswith(unit+"/")
 
-    def main(self, unit):
-        row = show(unit)
+    def main(self, unit, row=None):
+        if row is None:
+            row = show(unit)
         pid = int(row["MainPID"])
         me = ipc.process(pid) if pid > 1 else None
         if row["ActiveState"] not in ("active", "activating") or not me:
@@ -217,11 +237,38 @@ class Host:
 
     def runner_limits(self):
         """Looked at only. The resident Runner and its limits belong to @@DEVSLOT_OWNER@@."""
-        me, row = self.main(RUNNER)
+        try:
+            row = show(RUNNER)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            if isinstance(exc, subprocess.CalledProcessError) and b"LoadState=not-found" in (exc.stdout or b"").splitlines():
+                return dict(note="Runner unit not found")
+            return dict(note="Runner unit cannot be read ("+type(exc).__name__+")")
+        if row.get("LoadState") != "loaded":
+            return dict(note="Runner unit not found" if row.get("LoadState") == "not-found" else "Runner unit is not loaded")
+        if row.get("MainPID") == "0":
+            return dict(note="Runner main process not running")
+        group = row.get("ControlGroup", "")
+        if not group.startswith("/") or group == "/" or ".." in group.split("/"):
+            return dict(note="Runner control group is missing or invalid")
+        try:
+            me, _ = self.main(RUNNER, row)
+        except (OSError, ValueError, KeyError) as exc:
+            return dict(note="Runner main process cannot be verified ("+type(exc).__name__+")")
         if not me:
-            return dict(note="Runner not running")
-        g = CG/row["ControlGroup"][1:]
-        return dict(pid=me["pid"], **{k: (g/k).read_text().strip() for k in ("memory.max", "memory.swap.max", "cpu.max")})
+            return dict(note="Runner main process not running")
+        g, limits = CG/group[1:], dict(pid=me["pid"])
+        for name in ("memory.max", "memory.swap.max", "cpu.max"):
+            try:
+                limits[name] = (g/name).read_text(encoding="ascii").strip()
+            except (OSError, UnicodeError) as exc:
+                key = "cpu_note" if name == "cpu.max" else "note"
+                limits.setdefault(key, "Runner "+name+" cannot be read ("+type(exc).__name__+")")
+        try:
+            if not ipc.alive(me):
+                limits["note"] = "Runner main process disappeared while reading limits"
+        except (OSError, ValueError) as exc:
+            limits["note"] = "Runner main process cannot be verified ("+type(exc).__name__+")"
+        return limits
 
 
 class EP:

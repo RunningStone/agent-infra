@@ -110,7 +110,7 @@ def dispatch(req, context):
                 need(same(body["expected_revision"],ledger["revision"]), "STALE")
             preview = decode(encode(ledger))
             # offer started the empty box before anything was booked. Only the site can say whose it is.
-            reserve(preview,c,res,context["sample"],clock,own_box="own_box" in context and context["own_box"](c))
+            reserve(preview,c,res,context["opening_sample"],clock,own_box="own_box" in context and context["own_box"](c))
             verify_unit((context.get("unit_limits") or context["limits"])(c),res["cores"])
             need(clock()<c["cutoff"],"closed during check")
             if op=="check":
@@ -134,7 +134,7 @@ def dispatch(req, context):
             need(row["state"] in ("BOUND","PERMITTED") and "release" in row and row.get("gate_closed") is True,
                  "gate or latch")
             verify_proof(row,c,body,now,True)
-            reserve(ledger,c,res,context["sample"],clock,True)
+            reserve(ledger,c,res,context["opening_sample"],clock,True)
             sampled=clock()
             until=min(sampled+10,row["T"]+30,row["lease"]["lease_until"]-15,c["hard_until"])
             available(now<=sampled<until,"expired while sampling")
@@ -145,7 +145,7 @@ def dispatch(req, context):
             if row.get("handle"):
                 return answer(req,{**{k:row[k] for k in ("handle","started_at","term_at")},"site_state":row["state"]})
             need(row["state"]=="PERMITTED","not permitted")
-            reserve(ledger,c,res,context["sample"],clock,True)
+            reserve(ledger,c,res,context["opening_sample"],clock,True)
             verify_limits(context["limits"](c),res["cores"])
             now = clock()
             need(now < min(row["T"]+30,row["permit_until"],row["lease"]["lease_until"]-15)
@@ -184,11 +184,12 @@ def dispatch(req, context):
             phase(ledger,c,"RETAINED")
             from lf_nodeb import relabel_receipt
             try:
-                booking,post=context["sample"](ledger)
+                booking,post=context["opening_sample"](ledger)
                 db["last_free_check"]=relabel_receipt(ledger,booking,post,clock())
             except (OSError,ValueError,RuntimeError,TypeError,KeyError,Wait,Refused) as exc:
                 # An admission estimate cannot invalidate the proven end of a writer.
-                db["last_free_check"]=dict(eligible=False,reason=type(exc).__name__,at=clock())
+                reason = str(exc) if isinstance(exc,(Wait,Refused)) else type(exc).__name__
+                db["last_free_check"]=dict(eligible=False,reason=reason,at=clock())
             row.update(state="FREED",retired=proof)
             output=dict(site_state="FREED",revision=ledger["revision"]+1,release_sha256=digest(proof))
         if op!="refresh":

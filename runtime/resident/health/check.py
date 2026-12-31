@@ -25,6 +25,7 @@ AKMATORI = (
     "@@COMPOSE_PROJECT@@-akmatori-api-1",
 )
 ALERTMANAGER = "@@COMPOSE_PROJECT@@-alertmanager-1"
+POSTGRES = "@@COMPOSE_PROJECT@@-postgres-1"
 SITES = ("mac", "nodeb")
 SERVICES = SCHEDULER + AKMATORI + (ALERTMANAGER,)
 NAMES = {
@@ -37,12 +38,25 @@ NAMES = {
     "alertmanager": "ComputeAlertDeliveryUnavailable",
     "storage_preview": "ComputeStoragePreviewFailed",
     "nodeb_bookings": "ComputeNODEBBookingsNotRefreshed",
+    "akmatori_investigation": "ComputeAkmatoriInvestigationFailing",
 }
 PREVIEW = ROOT.parent / "storage/reports/health.json"
 # Nothing waits for the preview, so it may fail for three of its rounds before anybody hears of it, and then only as a warning.
 # The booking table is counted again every three minutes and is good for ten: the warning comes while the last one still stands.
 BOOKINGS = ROOT.parent / "jobs/bookings.json"
-PATIENCE = {"storage_preview": 900, "nodeb_bookings": 300}
+PATIENCE = {"storage_preview": 900, "nodeb_bookings": 300, "akmatori_investigation": 0}
+INVESTIGATION_STUCK_SECONDS = 1800
+INVESTIGATION_SQL = (
+    "SELECT 'done', status, COALESCE(floor(extract(epoch FROM completed_at))::bigint, 0) "
+    "FROM (SELECT status, completed_at FROM public.agent_runs "
+    "WHERE status <> 'running' AND completed_at IS NOT NULL "
+    "ORDER BY completed_at DESC LIMIT 2) d "
+    "UNION ALL "
+    "SELECT 'run', status, COALESCE(floor(extract(epoch FROM COALESCE(started_at, created_at)))::bigint, 0) "
+    "FROM (SELECT status, started_at, created_at FROM public.agent_runs "
+    "WHERE status = 'running' "
+    "ORDER BY COALESCE(started_at, created_at) ASC LIMIT 1) r"
+)
 
 
 def run(argv):
@@ -132,6 +146,36 @@ def bookings_ok(now):
         return False
 
 
+def investigation_ok(now):
+    """Read-only check of Akmatori's agent_runs: fail if the last two finished runs failed or any running run exceeds 30 minutes.
+    Database read failures return True so they are handled by the existing Akmatori container check rather than misreported here."""
+    try:
+        output = run([
+            *DOCKER, "exec", "--env", "PGOPTIONS=-c default_transaction_read_only=on",
+            POSTGRES, "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "akmatori", "-d", "akmatori", "-c", INVESTIGATION_SQL,
+        ])
+        done, running = [], []
+        for line in output.splitlines():
+            if not line.strip():
+                continue
+            kind, status, epoch_text = line.split("|")
+            epoch = int(epoch_text)
+            if kind == "done":
+                done.append(status)
+            elif kind == "run" and status == "running":
+                running.append(epoch)
+            else:
+                raise ValueError("unexpected investigation row")
+        if len(done) == 2 and all(status == "failed" for status in done):
+            return False
+        if any(epoch > 0 and now - epoch > INVESTIGATION_STUCK_SECONDS for epoch in running):
+            return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return True
+
+
 def timestamp(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds")
 
@@ -165,7 +209,8 @@ def main():
     consecutive = 0 < now - previous.get("at", 0) <= 150
     failures = {}
     alerts = []
-    for component, ok in {**current, "storage_preview": preview_ok(now), "nodeb_bookings": bookings_ok(now)}.items():
+    for component, ok in {**current, "storage_preview": preview_ok(now), "nodeb_bookings": bookings_ok(now),
+                          "akmatori_investigation": investigation_ok(now)}.items():
         old = previous.get("failures", {}).get(component, {})
         active = not ok and (consecutive and bool(old) or old.get("sent", False))
         starts = old.get("since", now) if consecutive or old.get("sent") else now

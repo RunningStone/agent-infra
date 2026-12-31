@@ -334,9 +334,20 @@ class Files(Folder):
         with self.assertRaisesRegex(files.Refused, "supervisor.py"):
             hotfix.compare({"files": []}, {"files": [dict(place="supervisor", path="supervisor.py", host="mac", target="/s", mode="0400", sha256="1")]})
 
+    def test_score_lane_three_slot_fix_is_a_mac_queue_replacement(self):
+        target = "/supervisor-retry-02/a2-v2/peer_lane.py"
+        peer = dict(host="mac", place="supervisor", path="peer_lane.py", target=target,
+                    mode="0400", sha256=files.digest(b"score queue fields"))
+        fixed = {**peer, "sha256": files.digest(b"score queue fields and three slots")}
+        rows = hotfix.compare({"tag": "v2.2.13", "files": [peer]}, {"tag": "v2.3.3", "files": [fixed]})
+        self.assertEqual(rows["nodeb"], [])
+        row, = rows["mac"]
+        self.assertEqual((row["target"], row["old"], row["new"], row["service"]),
+                         (target, peer["sha256"], fixed["sha256"], hotfix.QUEUE))
+
     def test_on_demand_release_files_are_replaced_without_service_actions(self):
-        changed = [("mac", "dev-slot-platform", "platform-cutover.py"), ("mac", "dev-slot-platform", "routing.json"),
-                   ("nodeb", "jobs-nodeb", "setup.py")]
+        changed = [("mac", "dev-slot-platform", "agents.json"), ("mac", "dev-slot-platform", "platform-cutover.py"),
+                   ("mac", "dev-slot-platform", "routing.json"), ("nodeb", "jobs-nodeb", "setup.py")]
 
         def index(paths, sha):
             return {"files": [dict(host=host, place=place, path=path, target=f"/{place}/{path}", mode="0400", sha256=sha)
@@ -344,11 +355,12 @@ class Files(Folder):
 
         rows = hotfix.compare(index(changed, "old"), index(changed, "new"))
         self.assertEqual({host: {row["name"] for row in host_rows} for host, host_rows in rows.items()},
-                         {"mac": {"dev-slot-platform/platform-cutover.py", "dev-slot-platform/routing.json"},
+                         {"mac": {"dev-slot-platform/agents.json", "dev-slot-platform/platform-cutover.py", "dev-slot-platform/routing.json"},
                           "nodeb": {"jobs-nodeb/setup.py"}})
         for row in rows["mac"] + rows["nodeb"]:
             self.assertEqual((row["old"], row["new"], row["service"], row["inplace"]), ("old", "new", None, False))
-        for host, place, path in [("mac", "dev-slot-platform", "platform-image.compose.json"), ("nodeb", "jobs-nodeb", "pins.json"),
+        for host, place, path in [("mac", "dev-slot-platform", "platform-image.compose.json"), ("mac", "dev-slot-platform", "workflow.json"),
+                                  ("nodeb", "jobs-nodeb", "pins.json"),
                                   ("mac", "renewal", "long_notices.py"), ("mac", "renewal", "peers.py")]:
             with self.subTest(place=place, path=path), self.assertRaisesRegex(files.Refused, f"{place}/{path}"):
                 hotfix.compare({"files": []}, index([(host, place, path)], "new"))
@@ -1182,6 +1194,32 @@ class Both(Station):
         (self.far_half / "table.json").write_text(json.dumps(table))
         self.assertNotIn("预约表", "".join(self.run_it("apply")[1]))
         self.assertIn("预约表", "".join(self.run_it("back")[1]))
+
+    def test_hotfix_recognizes_reboot_mac_budget_settle_and_after_boot(self):
+        """hotfix.kind 与 prepare/compare 认得 reboot-mac 下的新增脚本与 after-boot.json，check/place/restore 能装能退。"""
+        self.assertEqual(hotfix.kind("mac", "reboot-mac/akmatori_budget_settle.py"), (True, None))
+        self.assertEqual(hotfix.kind("mac", "reboot-mac/after-boot.json"), (True, None))
+
+        old_after = json.dumps([{"id": "lf-site", "host": "nodeb"}]).encode()
+        new_after = (ROOT / "config/dual-host-example/reboot/node-a/after-boot.json").read_bytes()
+        settle_bytes = (ROOT / "runtime/recovery/akmatori_budget_settle.py").read_bytes()
+
+        old_idx = {"files": [
+            {"host": "mac", "place": "reboot-mac", "path": "after-boot.json",
+             "target": "/example-home/reboot/after-boot.json", "sha256": files.digest(old_after), "mode": "0600"},
+        ]}
+        new_idx = {"files": [
+            {"host": "mac", "place": "reboot-mac", "path": "after-boot.json",
+             "target": "/example-home/reboot/after-boot.json", "sha256": files.digest(new_after), "mode": "0600"},
+            {"host": "mac", "place": "reboot-mac", "path": "akmatori_budget_settle.py",
+             "target": "/example-home/reboot/akmatori_budget_settle.py", "sha256": files.digest(settle_bytes), "mode": "0600"},
+        ]}
+        compared = hotfix.compare(old_idx, new_idx)
+        self.assertEqual(compared["nodeb"], [])
+        self.assertEqual([row["name"] for row in compared["mac"]],
+                         ["reboot-mac/after-boot.json", "reboot-mac/akmatori_budget_settle.py"])
+        self.assertIsNone(compared["mac"][1]["old"])
+        self.assertEqual(compared["mac"][1]["mode"], "0600")
 
 
 if __name__ == "__main__":

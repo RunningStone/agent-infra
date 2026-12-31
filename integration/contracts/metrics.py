@@ -50,6 +50,7 @@ RESIDENT = {
     "ci_delivery_timestamp_seconds",
     "ci_inspection_healthy",
     "ci_inspection_timestamp_seconds",
+    "ci_lf_management_blocked",
     "ci_remote_cpu_percent",
     "ci_remote_disk_available_bytes",
     "ci_remote_disk_mounted",

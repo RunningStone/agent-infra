@@ -4,7 +4,7 @@ import re
 
 from lf_protocol import (MIB, GEN, SLOTS, digest, need, fields,
                          projection, native_ad, verify_native, same, isint, Wait)
-from lf_booking_v1 import assess, KINDS
+from lf_booking_v1 import assess, memory_reservation, KINDS
 
 ROLES = {"eval_long":"long","eval_short":"short","lf_dev":"development"}
 NATIVE_LEASE = 2400
@@ -143,7 +143,7 @@ def project(pool, ledger, booking, facts, now, candidate, *, reserved_short=None
             for n in row["cores"]:
                 protected.update(siblings(n))
             protected.update(row["protected_threads"])
-            reserved["unrealized_memory"]+=peak-seen
+            reserved["unrealized_memory"]+=memory_reservation(row,facts)
             reserved["unrealized_root"]+=root_peak-root_seen
             reserved["unrealized_data"]+=data_peak-data_seen
             continue

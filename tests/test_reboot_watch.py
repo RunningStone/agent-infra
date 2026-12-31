@@ -127,6 +127,36 @@ class RebootWatchTest(unittest.TestCase):
         (home / "phase.json").write_text("{")
         self.assertEqual(read(), "trial")
 
+    def test_after_boot_list_host_runs_once_on_mac_or_guest_and_logs_recovered(self):
+        """host 写成 [mac, guest] 时，Mac 或虚拟机或两者一起重启都只跑一次，仅 NODEB 重启不跑；cases.log 记下 recovered。"""
+        rows = [{"id": "budget", "host": ["mac", "guest"], "phase": "any", "timeout": 180, "argv": ["/b"]}]
+        real, g["load"] = g["load"], lambda path, plain: rows if path.name == "after-boot.json" else real(path, plain)
+        self.addCleanup(g.update, load=real)
+        for which, want_orders, refuse in (
+            (("nodeb",), [], False),
+            (("mac",), [("mac", ["/b"])], False),
+            (("guest",), [("mac", ["/b"])], False),
+            (("mac", "guest"), [("mac", ["/b"])], False),
+            (("guest",), [("mac", ["/b"])], True),
+        ):
+            with self.subTest(which=which, refuse=refuse):
+                s = Fake()
+                s.tick()
+                s.restart(*which)
+                s.refuse, s.results = refuse, ["ok"]
+                self.assertIsNone(s.tick()["case"])
+                self.assertEqual(s.orders, want_orders)
+                self.assertEqual([firing for firing, _ in s.posts], [True] if refuse else [])
+                log = json.loads((s.state / "cases.log").read_text())
+                self.assertEqual(log["state"], "done")
+                self.assertEqual(log["recovered"]["go"], "msg_" + "0" * 12)
+
+    def test_order_to_includes_stderr_reason_on_nonzero_exit(self):
+        site = type("S", (), {"ssh": lambda self: []})()
+        argv = [sys.executable, "-c", "import sys; sys.stderr.write('拒绝：条件不足\\n'); sys.exit(1)"]
+        with self.assertRaisesRegex(g["No"], "退出码 1：拒绝：条件不足"):
+            g["Site"].order_to(site, "mac", argv, 5)
+
     def test_what_the_installer_waits_for(self):
         now, fine = 10**9, {"at": 10**9 - 60, "bad": None, "case": None}
         self.assertTrue(g["looked"](fine, {"at": 1}, now))

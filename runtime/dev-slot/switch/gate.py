@@ -32,7 +32,7 @@ def split_head(head):
 def one_shot(head):
     """每个连接只走一个请求，这样每个请求都会经过这里的判断。"""
     rows = [row for row in head.rstrip(b"\r\n").split(b"\r\n")
-            if row.partition(b":")[0].strip().lower() not in (b"connection", b"keep-alive")]
+            if row.partition(b":")[0].strip().lower() not in (b"connection", b"keep-alive", b"accept-encoding")]
     return b"\r\n".join(rows) + b"\r\nConnection: close\r\n\r\n"
 
 

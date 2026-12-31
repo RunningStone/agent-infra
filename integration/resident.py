@@ -14,7 +14,7 @@ from integration import sites
 from integration.render import PLACEHOLDER, ROOT, Refuse, SiteSource, fill, read_env
 
 FOLDER = str(sites.default_site(ROOT).relative_to(ROOT) / "resident")
-FIELDS = {"from", "files", "to", "host", "mode", "dir_mode", "inside", "install"}
+FIELDS = {"from", "files", "to", "host", "mode", "dir_mode", "inside", "install", "check"}
 HOMES = sites.current.homes
 PUBLIC = re.compile(r"@@sha256:([0-9a-f]{64})@@")    # 不是私有值的摘要，照抄进文件时去掉这层记号
 
@@ -181,7 +181,8 @@ class Plan:
         self.places = {name: entry for name, entry in self.entries.items() if entry.get("install", True)}
         self.rows = [row for row in rows if row["place"] in self.places]
         self.removed = [row for row in gone if row["place"] in self.places]
-        self.looked = [row for row in rows + gone if row["place"] not in self.places]
+        self.looked = [row for row in rows + gone
+                       if row["place"] not in self.places and self.entries[row["place"]].get("check", True)]
         taken = [(row["host"], row["target"]) for row in self.rows]
         for repeated in sorted({one for one in taken if taken.count(one) > 1}):
             raise Refuse(f"有两份文件要装到同一个位置：{repeated[1]}")
@@ -192,7 +193,8 @@ class Plan:
         if "from" not in entry and "files" not in entry:
             entry = {**entry, "from": f"@site/resident/{name}"}
         if ({"from", "files"} <= set(entry) or entry.get("host") not in self.homes or "to" not in entry or set(entry) - FIELDS
-                or entry.get("inside", "colima") != "colima"):
+                or entry.get("inside", "colima") != "colima" or entry.get("check", True) not in (True, False)
+                or (entry.get("install", True) and not entry.get("check", True))):
             raise Refuse(f"清单里 {name} 这一处写得不对：要有 to、host（见 node_homes），from 和 files 只能写一个，不能有别的字段")
         return entry
 

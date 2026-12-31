@@ -3,10 +3,12 @@ import os
 import stat
 import subprocess
 import time
-from lf_protocol import GEN, RUN,SHA,fields,same,digest,need,valid,exact,isint,Wait
-from lf_transport import MANAGEMENT,C_VERBS
+from lf_protocol import GEN, RUN,SHA,fields,same,digest,need,valid,exact,isint,Refused,Wait
+from lf_transport import MAXIMUM,NORMAL
 from lf_store import safe_root
 from nodeb_login import LoginWait,PAUSE,dial
+
+ADMIN_WINDOW = 24 * 60 * 60
 
 
 class Mux:
@@ -90,23 +92,53 @@ class Mux:
 
     def management(self,argv,raw,closing=False):
         # A different lifetime and a different control socket from any ticket or @@DEFAULT_TEAM@@ connection.
-        identity=dict(site="nodeb",generation=GEN,order=self.i.order["seat_order_sha256"],
+        route=dict(site="nodeb",generation=GEN)
+        identity=dict(route,order=self.i.order["seat_order_sha256"],
                       change=self.i.order["change_id"])
         session="lf-"+digest(identity)
-        debit=None
-        if not self.present(session,identity):
-            with self.log.transaction() as db:
-                log=db.setdefault("admin_budget",dict(identity=identity,count=0))
-                need(same(log["identity"],identity) and isint(log["count"],0,128),"changed site route")
-                if log["count"]>=(128 if closing else 96):
-                    raise Wait("management budget exhausted")
-                log.update(count=log["count"]+1,at=self.now())
-                debit=log["count"]
+        debit=error=None
+        with self.log.transaction() as db:
+            log=db.setdefault("admin_budget",dict(identity=identity,count=0))
+            if type(log) is not dict or not isint(log.get("count"),0,MAXIMUM):
+                db["admin_blocked"]="budget_invalid"
+                error=Refused("invalid management budget")
+            elif not fields(log.get("identity"),route):
+                db["admin_blocked"]="route_changed"
+                error=Refused("changed site route")
+            else:
+                # An installation changes the management socket, while the site's login count follows the route.
+                if not same(log["identity"],identity):
+                    log["identity"]=identity
+                now=self.now()
+                start=log.get("window_started_at",log.get("at"))
+                # An old at is the last debit. Use it conservatively. A backwards clock
+                # anchors a full new window at now with the same count.
+                if not isint(start,1,now):
+                    start=now
+                elif now-start>=ADMIN_WINDOW:
+                    start=now
+                    log["count"]=0
+                log["window_started_at"]=start
+                master=self.present(session,identity)
+                if not master:
+                    if log["count"]>=(MAXIMUM if closing else NORMAL):
+                        db["admin_blocked"]="budget_exhausted"
+                        error=Wait("management budget exhausted")
+                    else:
+                        debit=log["count"]+1
+                        log.update(count=debit,at=now)
+                if error is None and (master or not closing or log["count"]<NORMAL or
+                                      db.get("admin_blocked")!="budget_exhausted"):
+                    db.pop("admin_blocked",None)
+        # Persist the specific rejection before returning it to the driver.
+        if error is not None:
+            raise error
         try:
             return self.exchange(session,identity,argv,raw,8,debit)
         except LoginWait:
-            with self.log.transaction() as db:
-                log=db["admin_budget"]
-                if debit is not None and log["count"]==debit:
-                    log["count"]=debit-1
+            if debit is not None:
+                with self.log.transaction() as db:
+                    log=db["admin_budget"]
+                    if fields(log,dict(identity=identity,window_started_at=start,count=debit,at=now)):
+                        log["count"]=debit-1
             raise

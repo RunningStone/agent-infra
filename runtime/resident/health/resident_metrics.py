@@ -36,6 +36,7 @@ GEN = "@@GENERATION@@"
 BATCH = r"b(?:[0-9]{6}|[0-9]{10})"
 MSG = r"msg_[0-9a-f]{12}"
 LOGIN = HERE / "item07/login.json"
+LF_MANAGEMENT = Path("@@PLACE_DEV_SLOT_HOME@@").parent / "lf-dev/management/state.json"
 APPROVAL = 12 * 3600     # Tailscale lets logins pass this long after the owner approves one.
 DAILY_LIMIT = 300
 DAILY_RETRY = 600
@@ -546,6 +547,9 @@ def snapshot(now, cache):
             detail = optional(cache.with_name("nodeb-detail.json"))
             m.update(nodeb_ops.detail_metrics(detail, config, int(time.time())))
     m.update(login(now))
+    blocked = optional(LF_MANAGEMENT).get("admin_blocked")
+    for reason in ("route_changed", "budget_exhausted", "budget_invalid"):
+        m[f'lf_management_blocked{{reason="{reason}"}}'] = int(reason == blocked)
     m["resident_sample_seconds"] = int(time.time())   # exporter heartbeat, distinct from the remote measurement time
     return "".join(f"ci_{key} {value}\n" for key, value in sorted(m.items())).encode("ascii")
 

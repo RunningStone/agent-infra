@@ -122,3 +122,23 @@ python3 -B runtime/recovery/akmatori_budget_settle.py --site-dir "$SITE_DIR" set
 | 远端开发位开关目录 `devslot/switch` | 若看门服务原处于开启状态则先停、换完恢复开启；原关闭则保持关闭 |
 
 若需要退回到不具备后台预约表自动刷新的早期版本，退回前须先确认无未收尾短票、无限时预算放开状态，并在退回完成后按 [通用提交](generic-submit.md#退回旧版以后由人出表) 手工签发远端共用预约表。
+
+## 2.3.3 双仓升级
+
+从上一对已安装标签生成差异。先按站点记录收回开发位和在途作业，保留旧标签渲染所需的私有变量。使用标准步骤换件，重启开发位驱动与监督器，重载监控规则。角色文件只允许按清单更新 `agents.json`、`platform-cutover.py` 和 `routing.json`。平台角色由站点另行发布。重建容器无需列入本次升级。
+
+虚拟机转发由独立脚本管理。设置 `AGENT_INFRA_SITE_DIR` 指向已锁定站点，再依次运行以下命令。准备阶段校验旧版摘要、网络和调查状态，安装后核对服务、监听及代理端健康。未就绪时限时重试，错误状态码立即失败。失败时先检查退回读数和完整错误输出，再决定是否复用原备份。
+
+```sh
+python3 -B runtime/akmatori-relay/install.py prepare
+python3 -B runtime/akmatori-relay/install.py check --before
+python3 -B runtime/akmatori-relay/install.py apply
+python3 -B runtime/akmatori-relay/install.py check
+```
+
+装完核对两端文件、健康状态、试点名单和总开关。交接另需一次性授权。退回前先完成 `back-to-trial`，用原安装包退回。转发单独运行 `install.py back`。回退到不能自动换记席位令的版本时，从已恢复和激活的安装重新计算摘要。使用新版工具，先以 `--from` 指定退回前的摘要，只读核对，再按授权换记。核对队列和席位可用性后才恢复接单。
+
+```sh
+python3 -IBS runtime/recovery/seat_order_identity.py --site-dir "$SITE_DIR" --from "$FROM"
+python3 -IBS runtime/recovery/seat_order_identity.py --site-dir "$SITE_DIR" --from "$FROM" --go "$GO"
+```

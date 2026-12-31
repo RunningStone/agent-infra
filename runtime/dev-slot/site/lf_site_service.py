@@ -17,6 +17,7 @@ from lf_booking_v1 import KINDS, assess, lf_row
 from lf_policy import ep_gate
 from lf_protocol import (GEN, MIB, RUN, SHA, SLOTS, Refused, Wait, check_contract, decode, digest, encode, exact,
                          fields, isint, key, need, same, valid)
+from lf_site_host import runner_memory_limit
 
 ROOT = Path(__file__).resolve().parents[2]                      # the generation folder
 SCOPE = "SEPARATE"
@@ -77,7 +78,7 @@ class Service:
         self.offering = threading.RLock()                      # one offer or discard at a time
         self.disk, self.seen_dead = {}, {}
         self.stopping = threading.Event()
-        ctx = dict(book=book, clock=clock, profiles=profiles, sample=sample, authority=self.authority,
+        ctx = dict(book=book, clock=clock, profiles=profiles, opening_sample=self.opening_sample, authority=self.authority,
                    admission=self.admission, own_box=self.own_box, current_approval=self.current_approval, limits=self.limits, unit_limits=self.unit_limits,
                    authenticate_process=self.authenticate_process, process_ready=self.process_ready,
                    export=io.export, wake_once=self.wake_once, monotonic_expired=Deadline(clock, mono),
@@ -87,6 +88,15 @@ class Service:
         self.endpoint = Endpoint(ctx, io)
 
     # ---- facts the wire dispatcher asks for -------------------------------------------------------------------
+    def opening_sample(self, ledger):
+        booking, facts = self.sample(ledger)
+        try:
+            facts["runner_memory_max_bytes"] = runner_memory_limit(self.host.runner_limits())
+        except Wait as exc:
+            self.alert("runner-admission", exc)
+            raise
+        return booking, facts
+
     def authority(self, run):
         row = self.private.read()["authority"].get(run)
         need(row, "no managed authority for this run")
@@ -474,7 +484,7 @@ class Service:
             if reason is not None:
                 raise Wait(reason)
             work = decode(encode(ledger))
-            booking, facts = self.sample(work)
+            booking, facts = self.opening_sample(work)
             used, peers = set(), []
             for e in work["entries"]:
                 if e["phase"] == "RETAINED":
@@ -623,6 +633,14 @@ class Service:
                 q["box"] = None
         self.last_tick = self.clock()
 
+    def refresh_occupancy(self):
+        # An offer can start its empty holder after releasing site.lock.
+        if self.offering.acquire(blocking=False):
+            try:
+                self.book.refresh_returned()
+            finally:
+                self.offering.release()
+
     def measure_disk(self):
         p = self.private.read()
         for run, step in p["steps"].items():
@@ -719,7 +737,8 @@ class Service:
                 break
             time.sleep(.1)
         self.listen("admin", self.from_admin)
-        for seconds, name, call in ((15, "disk", self.measure_disk), (5, "usage", self.endpoint.deliver_usage)):
+        for seconds, name, call in ((15, "disk", self.measure_disk), (5, "usage", self.endpoint.deliver_usage),
+                                   (1, "occupancy-refresh", self.refresh_occupancy)):
             threading.Thread(target=self.every, args=(seconds, name, call), daemon=True, name=name).start()
         self.tick()
         ready()

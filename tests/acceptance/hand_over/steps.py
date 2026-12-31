@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import trial_platform
+
 HOME = Path.home()
 REPO, NOTES = HOME / "repo", HOME / "trial"
 BASE = HOME / ".agent-infra-resident/resident-example-v1"
@@ -17,9 +19,10 @@ SEAT = ("/usr/bin/python3", "-IBS", str(BASE / "dev-slot-local/code/mac_seat.py"
 JOB = ("/usr/bin/python3", "-IBS", str(BASE / "jobs/code/job.py"))
 STATE = BASE / "dev-slot-local/state"
 NODE_B = "acceptance@node-b"
-BOX = "hand-over-trial-node-b"
+BOX, PLATFORM = "hand-over-trial-node-b", "hand-over-trial-platform"
+REAL = trial_platform.WHERE.exists()                  # 接的是真平台，不是替身
 FACTS = """cd .agent-infra-resident/resident-example-v1; cat phase-copy.json || echo null
-/usr/bin/python3 -IBS remote-long/code/trial_budget.py lifted; echo $?; systemctl --user is-active devslot-watch; true"""
+/usr/bin/python3 -IBS eval-long/code/trial_budget.py lifted; echo $?; systemctl --user is-active devslot-watch; true"""
 TRIAL = dict(phase="trial", budget="limited", lane="OFF", watch="inactive", gate="resident", row=True)
 OVER = dict(phase="handed-over", copy="handed-over", budget="lifted", lane="SEAT", watch="active", gate="resident", row=True)
 
@@ -42,8 +45,11 @@ def phase(*words, good=(0,)):
     return done.stdout + done.stderr
 
 
+DOCKER = ("/opt/homebrew/bin/docker", "-H", "unix:///lab/docker.sock")
+
+
 def docker(*words, **more):
-    return ask("/opt/homebrew/bin/docker", "-H", "unix:///lab/docker.sock", *words, quiet=True, **more).stdout.strip()
+    return ask(*DOCKER, *words, quiet=True, **more).stdout.strip()
 
 
 def load(path):
@@ -58,10 +64,26 @@ def rows():
     return load(HOME / "Library/Application Support/TrialCompute/jobs-mac/ledger.json")["rows"]
 
 
+def noted(name):
+    path = NOTES / name
+    return [(float(at), word) for at, word in (line.split() for line in path.read_text().splitlines())] if path.exists() else []
+
+
 def gate():
-    """替身平台记下的每一次开关：[(时刻, resident 或 closed)]。"""
-    path = NOTES / "gate.log"
-    return [(float(at), mode) for at, mode in (line.split() for line in path.read_text().splitlines())] if path.exists() else []
+    """门的每一次变化，续关也算：[(时刻, resident 或 closed)]。真平台上还没有那一行是 none。"""
+    return noted("gate.log")
+
+
+def spans(name, word):
+    """记录里处在 word 的每一段：从几点（UTC）起，多少秒。"""
+    found, begun = [], None
+    for at, now in [*noted(name), (time.time(), "")]:
+        if now == word:
+            begun = begun or at
+        elif begun:
+            found.append("%s 起 %.1f 秒" % (time.strftime("%H:%M:%S", time.gmtime(begun)), at - begun))
+            begun = None
+    return found
 
 
 def site(name="site.log"):
@@ -95,6 +117,10 @@ def until(what, look, seconds):
 
 
 def work(**more):
+    """让哪一边有活等着，或者没有。真平台上是真的建一个任务，返回它的编号。"""
+    if REAL:
+        (who, many), = more.items()
+        return trial_platform.add(who) if many else trial_platform.drop(who)
     path = NOTES / "work.json"
     path.with_suffix(".new").write_text(json.dumps({**load(path), **more}))
     path.with_suffix(".new").replace(path)
@@ -150,11 +176,98 @@ def ended(going, code):
     return told
 
 
+# ---- 真平台才有的 ----
+
+def generation():
+    """平台那个容器的编号、镜像、起来的时刻、重启过几次。"""
+    return docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.StartedAt}} {{.RestartCount}}", PLATFORM)
+
+
+def remote_side():
+    """平台上 远端节点的样子，加行和撤行都不该动它。"""
+    row = trial_platform.machine(trial_platform.own(), "node-b")
+    return trial_platform.slot("node-b"), {name: row[name] for name in ("id", "name", "ownerUserId", "maxConcurrency", "runLimit")}
+
+
+def change_row(name):
+    rows, told = trial_platform.change_row(DOCKER, "/lab/slot/" + name)
+    say(name, "→", told.replace("\n", " | "))
+    return rows
+
+
+def served(one):
+    """领得到的正好是它，再领就没有了，做完交回。"""
+    first, second = trial_platform.claim("mac"), trial_platform.claim("mac")
+    say("领到", first, "，再领一次", repr(second))
+    assert (first, second) == (one, "")
+    trial_platform.finish("mac", one)
+
+
 # ---- 每一步 ----
 
-def locked():
-    """送审的那一份：交接锁着，一步也不做"""
+def row_in():
+    """真平台：加上 Mac 那一行，不重启就读得到；没有交接时普通任务照常领；非管理员读不到"""
+    before = generation(), remote_side()
+    mine = trial_platform.own()
+    say("加行以前：平台", before[0], "；远端节点", before[1], "；Mac 那台", trial_platform.machine(mine, "mac"), "；主人", mine["owner"])
+    assert trial_platform.slot("mac")[0] == 404
+    assert change_row("add-mac-slot.sql") == 1
+    status, told = trial_platform.slot("mac")
+    say("加完读回：", status, told)
+    assert (status, told["mode"], told["closedUntil"], told["residentRunnerId"]) == (200, "resident", None, trial_platform.own()["mac"]["runnerId"])
+    assert trial_platform.slot("mac", "stranger")[0] == 403
+    one = trial_platform.add("mac")
+    assert trial_platform.slot("mac")[1]["residentWaitingTasks"] == 1
+    served(one)
+    assert (generation(), remote_side()) == before
+    until("旁边看着的也看到了", lambda: gate()[-1][1] == "resident", 5)
+
+
+def unattended():
+    """真平台：关了门没人续期，到点自己开。关着时新任务排着，那一行撤不掉；开了以后同一个号只领一次"""
     same(TRIAL)
+    before = generation()
+    hold = load(BASE / "dev-slot-local/code/seat.json")["hold_seconds"]
+    say("关门 %d 秒。这个数是我们定的，写在 config/dual-host-example/dev-slot/mac/seat.json 的 hold_seconds；平台只收 60 到 900 秒" % hold)
+    begun = int(time.time())
+    trial_platform.door("resident", "closed", hold)
+    done, due = int(time.time()), trial_platform.slot("mac")[1]["closedUntil"]
+    say("平台读回的到期时刻是 %d，关门在 %d 到 %d 之间，差 %d 秒" % (due, begun, done, due - done))
+    assert begun + hold <= due <= done + hold                          # 平台按收到的那一秒加我们发的秒数，不多不少
+    one = trial_platform.add("mac")
+    assert trial_platform.claim("mac") == "" and change_row("remove-mac-slot.sql") == 0
+    until("没有人续，门自己开了", lambda: trial_platform.slot("mac")[1]["mode"] == "resident", hold + 30)
+    late = time.time() - due
+    say("到期以后 %.1f 秒看到门开了" % late)
+    assert 0 <= late <= 5
+    assert trial_platform.tasks("mac", "queued") == [one]
+    served(one)
+    assert change_row("remove-mac-slot.sql") == 0                       # 到点自己开的，库里还写着关，要照常开一次门才撤得掉
+    trial_platform.row_open(DOCKER)
+    assert generation() == before
+
+
+def row_out():
+    """真平台：开好门、没有活以后撤掉那一行，不重启，读回 404，普通任务照常领；这时交接做不成，退得干净"""
+    before = generation(), remote_side()
+    same(TRIAL)
+    trial_platform.row_open(DOCKER)
+    assert not [one for who in ("mac", "node-b") for one in trial_platform.tasks(who, "queued", "leased", "running")]
+    assert change_row("remove-mac-slot.sql") == 1
+    assert trial_platform.slot("mac")[0] == 404
+    served(trial_platform.add("mac"))
+    assert (generation(), remote_side()) == before
+    time.sleep(45)                                                    # 开发位的程序每 20 秒看一次，再看两次也不该报错
+    assert not (STATE / "trouble").exists()
+    assert "DevSlot has no gate for the Mac" in phase("hand-over", "--go", consent(), good=(1,))
+    same(TRIAL, gate="none", copy="trial")
+
+
+def locked():
+    """送审的那一份：交接锁着，一步也不做。已经开放的版本没有锁要试"""
+    same(TRIAL)
+    if "HAND_OVER_OPEN = True" in ask("git", "-C", str(REPO), "show", "v0.0.0-sent:integration/phase.py", quiet=True).stdout:
+        return say("送审的这一份已经开放交接，这一步不用做")
     ask("git", "-C", str(REPO), "checkout", "-q", "v0.0.0-sent")
     try:
         assert "没有开放交接" in phase("hand-over", "--go", consent(), good=(2,))
@@ -271,7 +384,8 @@ def borrowed():
     name = "ai-job-" + run
     until("作业起跑", lambda: docker("ps", "--filter", "name=" + name, "--format", "{{.Names}}") == name, 150)
     say("容器的限额：", docker("inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NetworkMode}}", name))
-    work(mac=1)                                                       # 开发通道来活了，也要等
+    one = work(mac=1)                                                 # 开发平台 来活了，也要等
+    assert not REAL or trial_platform.claim("mac") == ""
     docker("exec", BOX, "systemctl", "stop", "ssh.service")
     told = phase("back-to-trial", good=(1,))
     assert "node-b 还没确认收到" in told and run in told and "最晚" in told, told
@@ -289,6 +403,8 @@ def borrowed():
     say("容器没了到门开 %.0f 秒；关着的时候最久隔 %.0f 秒续一次" % (opened - gone, max(b - a for a, b in zip(renewals, renewals[1:]))))
     assert opened > gone - 1
     same(TRIAL, phase="returning", copy="returning")
+    if REAL:
+        served(one)
     work(mac=0)
     back()
     until("作业正常交回", lambda: json.loads(ask(*JOB, "status", run, quiet=True).stdout)["state"] == "returned", 90)
@@ -337,7 +453,7 @@ def last_moment():
 def seat():
     """带着远端节点的席位退回：等它还，还了才算测试期。席位是往真的票账里记一行，不是真开的"""
     hand_over()
-    record = "import sys; sys.path.insert(0, %r)\n" % str(BASE / "dev-slot-home") + '''
+    record = "import sys; sys.path.insert(0, %r)\n" % str(BASE / "supervisor-retry-02/a2-v2") + '''
 import time
 from lf_home_files import state
 with state("control").transaction() as db:
@@ -363,13 +479,20 @@ def restarted():
 
 def end():
     """收尾：两边的文件一个没变，撤得掉，没有留下容器"""
-    same(TRIAL, copy="trial")
+    same(TRIAL, copy="trial", gate="none" if REAL else "resident")
     ask("python3", "-B", "-m", "integration.resident", "check", "--private", str(HOME / "private.env"), "--against", "release", cwd=REPO)
     ask(*SEAT, "stop")
     assert "devslot-local" not in rows() and not docker("ps", "--all", "--filter", "label=agent-infra.job=1", "--format", "{{.Names}}")
 
 
-STEPS = (locked, refused, through, way_back, stopped, killed, cut_off, borrowed, last_moment, seat, restarted, end)
+def halt():
+    """真平台：叫它停下，记从 TERM 到退出多久、退出码多少。之后只剩取记录"""
+    begun = time.monotonic()
+    docker("stop", "--time", "20", PLATFORM)
+    say("平台停下用了 %.1f 秒，退出码" % (time.monotonic() - begun), docker("inspect", "--format", "{{.State.ExitCode}}", PLATFORM))
+
+
+STEPS = ((row_in, unattended) if REAL else ()) + (locked, refused, through, way_back, stopped, killed, cut_off, borrowed, last_moment, seat, restarted) + ((row_out,) if REAL else ()) + (end,) + ((halt,) if REAL else ())
 
 
 def main(words):
@@ -383,6 +506,8 @@ def main(words):
     say("开始", step.__name__, step.__doc__)
     try:
         step()
+        if REAL:
+            say("平台容器：", generation(), "；到现在平台断开过：", spans("platform.log", "down") or "没有", "；只停领取：", spans("gate.log", "closed") or "没有")
     except BaseException as why:
         with open(NOTES / "steps.log", "a") as log:
             print(time.strftime("%H:%M:%S"), step.__name__, "没过：%s: %s" % (type(why).__name__, why), file=log)

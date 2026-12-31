@@ -193,7 +193,6 @@ def assess(verified,*,phase="check",job=None,changes=None):
         booked_now["unrealized_data"]+=limits["disk_mib"]*MIB
         need(bounded(reservation["root_mib"],1,16384),"missing separate root budget")
         demand["disk_mib"]=reservation["root_mib"]
-    booked_now["unrealized_cores"]+=1
     gaps,remaining=shortfalls(demand,view,booked_now)
     if not set(chosen)<=set(view["idle_cores"]):
         gaps.append("reserved-cores-busy")

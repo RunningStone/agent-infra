@@ -316,6 +316,111 @@ class Channel(Fake):
             ask()
         self.assertEqual(len(self.calls("login")), 1)
 
+    def admin_record(self, count, **updates):
+        identity = dict(site="nodeb", generation=self.P.GEN,
+                        order=self.station.i.order["seat_order_sha256"],
+                        change=self.station.i.order["change_id"])
+        with self.books["management"].transaction() as db:
+            db["admin_budget"] = dict(identity=identity, count=count, **updates)
+
+    def use_admin(self, when, closing=False):
+        self.station.now = lambda: when
+        return self.station.management(("health",), b"{}\n", closing)
+
+    def test_changed_order_keeps_an_inflight_ticket_and_its_connection_budget(self):
+        self.station.present = mock.Mock(return_value=False)
+        self.station.exchange = mock.Mock(return_value=b"ok\n")
+        direct_ticket = self.ways()[1][1]
+        direct_ticket()
+        ticket_before = self.books["control"].snapshot()
+        self.admin_record(8, at=100)
+        self.station.i.order.update(seat_order_sha256="c"*64, change_id="msg_"+"1"*12)
+        self.use_admin(110)
+        self.assertEqual(self.books["control"].snapshot(), ticket_before)
+        self.assertEqual(self.counts(), (9, 1))
+        direct_ticket()
+        self.assertEqual(self.counts(), (9, 2))
+        old, new, next_ticket = [call.args for call in self.station.exchange.call_args_list]
+        self.assertEqual(old[0:2], next_ticket[0:2])
+        self.assertNotEqual(old[0], new[0])
+
+    def test_management_budget_rolls_after_24_hours_and_clears_the_alert(self):
+        day = 24*60*60
+        self.station.present = mock.Mock(return_value=False)
+        self.station.exchange = mock.Mock(return_value=b"ok\n")
+        self.admin_record(96, at=1100, window_started_at=1000)
+        with self.assertRaisesRegex(self.P.Wait, "management budget exhausted"):
+            self.use_admin(1000+day-1)
+        self.station.exchange.assert_not_called()
+        self.assertEqual(self.books["management"].snapshot()["admin_blocked"], "budget_exhausted")
+        self.use_admin(1000+day-1, closing=True)
+        self.assertEqual(self.counts()[0], 97)
+        self.assertEqual(self.books["management"].snapshot()["admin_blocked"], "budget_exhausted")
+        self.use_admin(1000+day)
+        self.assertEqual(self.counts()[0], 1)
+        self.assertNotIn("admin_blocked", self.books["management"].snapshot())
+
+    def test_legacy_budget_and_backward_clock_keep_the_count_but_can_recover(self):
+        day = 24*60*60
+        self.station.present = mock.Mock(return_value=False)
+        self.station.exchange = mock.Mock(return_value=b"ok\n")
+        for previous, at, anchor in (({"at": 1000}, 1100, 1000), ({}, 1100, 1100),
+                                     ({"at": 1100, "window_started_at": 1000}, 900, 900)):
+            with self.subTest(previous=previous):
+                self.admin_record(128, **previous)
+                with self.assertRaisesRegex(self.P.Wait, "management budget exhausted"):
+                    self.use_admin(at, closing=True)
+                record = self.books["management"].snapshot()["admin_budget"]
+                self.assertEqual((record["count"], record["window_started_at"]), (128, anchor))
+                self.use_admin(anchor+day)
+                self.assertEqual(self.counts()[0], 1)
+
+    def test_foreign_site_or_generation_is_refused_and_alerts_even_with_a_live_mux(self):
+        self.station.present = mock.Mock(return_value=True)
+        self.station.exchange = mock.Mock(return_value=b"ok\n")
+        for field, value in (("site", "mac"), ("generation", "another-generation")):
+            self.admin_record(8, at=100)
+            with self.books["management"].transaction() as db:
+                db["admin_budget"]["identity"][field] = value
+            before = self.books["management"].snapshot()["admin_budget"]
+            with self.assertRaisesRegex(self.P.Refused, "changed site route"):
+                self.use_admin(110)
+            after = self.books["management"].snapshot()
+            self.assertEqual(after["admin_budget"], before)
+            self.assertEqual(after["admin_blocked"], "route_changed")
+        self.station.exchange.assert_not_called()
+        self.admin_record(8, at=100)
+        self.use_admin(110)
+        self.assertNotIn("admin_blocked", self.books["management"].snapshot())
+
+    def test_invalid_management_count_is_refused_without_losing_the_record(self):
+        self.station.present = mock.Mock(return_value=False)
+        self.station.exchange = mock.Mock(return_value=b"ok\n")
+        self.admin_record(-1, at=100)
+        before = self.books["management"].snapshot()["admin_budget"]
+        with self.assertRaisesRegex(self.P.Refused, "invalid management budget"):
+            self.use_admin(110)
+        self.assertEqual(self.books["management"].snapshot(),
+                         {"admin_budget": before, "admin_blocked": "budget_invalid"})
+        self.station.exchange.assert_not_called()
+
+    def test_login_wait_refunds_only_the_debit_from_its_own_window(self):
+        self.station.present = mock.Mock(return_value=False)
+        self.station.exchange = mock.Mock(side_effect=self.login.LoginWait)
+        self.admin_record(70, at=1100, window_started_at=1000)
+        with self.assertRaises(self.login.LoginWait):
+            self.use_admin(1000+24*60*60)
+        self.assertEqual(self.counts()[0], 0)
+
+        def newer_window(*_):
+            self.admin_record(1, at=200000, window_started_at=200000)
+            raise self.login.LoginWait
+
+        self.station.exchange = newer_window
+        with self.assertRaises(self.login.LoginWait):
+            self.use_admin(1000+24*60*60)
+        self.assertEqual(self.counts()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

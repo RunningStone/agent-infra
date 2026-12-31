@@ -3,15 +3,19 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>local.@@ACCOUNT@@.agent-infra.storage-preview</string>
+  <string>local.agent-infra.storage-preview</string>
+  <key>WorkingDirectory</key>
+  <string>@@NODE_A_HOME@@/.agent-infra-resident/resident-example-v1/storage</string>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
     <string>-B</string>
     <string>-m</string>
     <string>integration.storage_schedule</string>
-    <string>run</string>
+    <string>tick</string>
   </array>
+  <key>RunAtLoad</key><true/>
+  <key>Umask</key><integer>63</integer>
   <key>StartInterval</key>
   <integer>300</integer>
 </dict>

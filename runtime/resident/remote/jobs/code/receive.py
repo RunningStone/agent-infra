@@ -298,7 +298,7 @@ def survey(q):
             chosen.append(cpu)
             taken |= group
     count = q["cpus"]
-    need(len(chosen) >= count + booking["unrealized_cores"] + 1, "idle-physical-cores")
+    need(len(chosen) >= count + booking["unrealized_cores"], "idle-physical-cores")
     # The highest numbers, because the short lane picks its cores from the low end.
     return {"cores": chosen[-count:], "peer_clearance": booking["peer_clearance"], "same_device": WORK.stat().st_dev == Path("/").stat().st_dev,
             "full": refusal({"resources": q}) if "memory_mib" in q else None,

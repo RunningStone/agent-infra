@@ -68,9 +68,15 @@ ready() {
   busy=$(sysctl -n vm.loadavg | awk '{ print (NF == 5 && $3 <= 14) ? "no" : "yes" }')
   [ "$busy" = no ] || fail "5 分钟平均负载超过 14，或者读不到"
   command -v lsof > /dev/null || fail "没有 lsof，查不了端口"
-  if lsof -nP -iTCP:18760 -iTCP:18761 -sTCP:LISTEN; then
-    fail "18760 或 18761 有人在用"
-  fi
+  # 线上的 proxy 平时就开着这两个端口，由线上那台虚拟机的 ssh 转发出来。它占着照样能开，别的程序占着就停
+  for port in 18760 18761; do
+    for pid in $(lsof -nP -t -iTCP:$port -sTCP:LISTEN); do
+      case $(ps -o command= -p "$pid") in
+        "ssh: $HOME/.colima/_lima/colima/ssh.sock [mux]"*) echo "$port 线上占着，测试机里要用网页入口就换别的端口" ;;
+        *) fail "$port 有线上以外的程序在用：$pid" ;;
+      esac
+    done
+  done
 }
 
 start() {

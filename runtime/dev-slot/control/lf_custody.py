@@ -149,7 +149,10 @@ class Custody:
             with self.gates.transaction() as db:
                 removals=db.setdefault("cold_remove",{})
                 if gid in removals:
-                    need(same(removals[gid],intent),"different removal attempt")
+                    previous=removals[gid]
+                    # The original order is evidence of the one attempted removal.
+                    need(type(previous) is dict and valid(previous.get("order"),SHA) and
+                         same(previous,dict(intent,order=previous["order"])),"different removal attempt")
                     return
                 removals[gid]=intent
             subprocess.run([*self.sup.submit_exec,"/usr/bin/condor_rm","-constraint",condition],

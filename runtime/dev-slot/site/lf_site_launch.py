@@ -153,11 +153,12 @@ def notify(text):
 
 def initialize():
     from lf_booking_put import PatientStore, booking
+    from lf_booking_v1 import LEGACY_RUNNER_PEAK
     from lf_protocol import digest, fields, need
     from lf_site_service import EMPTY
     order = Order().row
-    row = order["runner_base"]                                  # the resident Runner, always charged its whole 6 GiB
-    need(fields(row, dict(kind="runner_base", phase="ACTIVE", memory_peak_bytes=6442450944)), "Runner row")
+    row = order["runner_base"]                                  # keep the v1 identity for rollback
+    need(fields(row, dict(kind="runner_base", phase="ACTIVE", memory_peak_bytes=LEGACY_RUNNER_PEAK)), "Runner row")
     ledger = dict(site="nodeb", revision=1, observed_at=clock(), booking_sha256=digest(booking(ROOT/"nodeb-eval/authority/site.json", clock())), route_epoch=order["route_epoch"],
                   runner_mode="METERED", entries=[row])
     with PatientStore(LANE/"ledger", ROOT/"eval-long/site.lock").transaction(initialize=dict(snapshot_v1=ledger, runs={}, admission="MANAGED")):

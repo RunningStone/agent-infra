@@ -94,10 +94,10 @@ class Storage(unittest.TestCase):
         return engine.execute(engine.site_config(), plan, plan["digest"])["items"]
 
     def use_nodeb(self):
-        self.config.update(node="NODEB", execute_enabled=True, auto_cleanup_approval=APPROVAL)
-        self.job["node"] = self.manifest["node"] = "NODEB"
-        for mocked in (patch.object(engine, "local_node", return_value="NODEB"),
-                       patch.object(engine.socket, "gethostname", return_value="nodeb.example")):
+        self.config.update(node="node-b", execute_enabled=True, auto_cleanup_approval=APPROVAL)
+        self.job["node"] = self.manifest["node"] = "node-b"
+        for mocked in (patch.object(engine, "local_node", return_value="node-b"),
+                       patch.object(engine.socket, "gethostname", return_value="node-b.example")):
             mocked.start()
             self.addCleanup(mocked.stop)
 
@@ -164,13 +164,14 @@ class Storage(unittest.TestCase):
     def test_auto_rejects_unauthorized_sites_and_outside_root(self):
         target = self.add()
         self.save()
-        with self.assertRaisesRegex(ValueError, "NODEB 本机"):
+        with self.assertRaisesRegex(ValueError, "node-b 本机"):
             self.clean()
         self.use_nodeb()
         for approval in (None, {}, dict(APPROVAL, policies=["disposable"]),
                          dict(APPROVAL, policies=[*APPROVAL["policies"], "on_pressure"]),
                          dict(APPROVAL, policies=["disposable", "protect"]),
                          dict(APPROVAL, policies=["disposable", "disposable"]),
+                         dict(APPROVAL, item=APPROVAL["item"] + 1),
                          dict(APPROVAL, date="2026-12-29"), dict(APPROVAL, extra=True)):
             with self.subTest(approval=approval):
                 self.config.pop(engine.AUTO_APPROVAL, None)
@@ -187,7 +188,7 @@ class Storage(unittest.TestCase):
         self.config["execute_enabled"] = True
         self.save()
         with patch.object(engine.socket, "gethostname", return_value="another-linux"), \
-                self.assertRaisesRegex(ValueError, "NODEB 本机"):
+                self.assertRaisesRegex(ValueError, "node-b 本机"):
             self.clean()
         self.assertFalse(list(self.base.glob("auto-receipt-*")))
         self.job["root"] = str(self.base)
@@ -220,7 +221,7 @@ class Storage(unittest.TestCase):
         self.assertEqual(result["blocked_receipt"], receipt.name)
         self.assertTrue((receipt / "0").exists() and later.exists())
 
-    def test_auto_disable_after_staging_preserves_the_file(self):
+    def test_auto_disable_after_staging_puts_the_file_back(self):
         self.use_nodeb()
         target = self.add()
         self.save()
@@ -234,11 +235,15 @@ class Storage(unittest.TestCase):
 
         with patch.object(engine, "idle", side_effect=disable):
             summary = self.clean()
-        self.assertFalse(summary["ok"], summary)
+        self.assertTrue(summary["ok"], summary)
         item = self.cleanup_items(summary)[target.name]
-        self.assertEqual(item["result"], "preserved-in-receipt")
+        self.assertEqual(item["result"], "kept")
         self.assertIn("执行开关或登记变更", item["reason"])
-        self.assertEqual((self.base / summary["receipt"] / item["key"]).read_bytes(), b"a" * 8192)
+        self.assertEqual(target.read_bytes(), b"a" * 8192)
+        self.assertFalse((self.base / summary["receipt"] / item["key"]).exists())
+        self.config["execute_enabled"] = True
+        self.save()
+        self.assertEqual(self.clean()["counts"]["removed"], 1)
 
     def test_auto_cleanup_lock(self):
         self.use_nodeb()
@@ -397,7 +402,7 @@ class Storage(unittest.TestCase):
         self.assertFalse(self.candidates())
         self.manifest["items"].append(dict(path="../no", policy="disposable"))
         self.assertTrue(self.plan()["report"]["issues"])
-        self.job["node"] = "NODEB"
+        self.job["node"] = "node-b"
         with self.assertRaises(ValueError):
             self.plan()
         self.job["node"] = "Mac"
@@ -490,7 +495,7 @@ class Storage(unittest.TestCase):
         self.save()
         schedule.REPORTS.mkdir()
         calls = []
-        mac = dict(node="Mac", execute_enabled=False, roots=[str(self.scope)])
+        mac = dict(node="Mac", peer_node="node-b", execute_enabled=False, roots=[str(self.scope)])
 
         def query(config, node, trigger=None):
             if node == "Mac":
@@ -502,8 +507,8 @@ class Storage(unittest.TestCase):
             calls.append(trigger)
             if trigger == "auto-clean":
                 day = dt.datetime.now(dt.timezone.utc).date().isoformat()
-                self.assertTrue(list(schedule.REPORTS.glob(f"NODEB-daily-{day}-*.json")))
-                state = json.loads((schedule.REPORTS / "NODEB-state.json").read_bytes())
+                self.assertTrue(list(schedule.REPORTS.glob(f"node-b-daily-{day}-*.json")))
+                state = json.loads((schedule.REPORTS / "node-b-state.json").read_bytes())
                 self.assertFalse(state["cleanup"]["ok"])
                 raise subprocess.TimeoutExpired("test-only", 180)
             return engine.preview(self.config, trigger) if trigger else engine.check(self.config)
@@ -514,8 +519,8 @@ class Storage(unittest.TestCase):
         self.assertEqual(calls, [None, "daily", "auto-clean", None])
         health = json.loads((schedule.REPORTS / "health.json").read_bytes())
         self.assertTrue(health["Mac"]["ok"])
-        self.assertFalse(health["NODEB"]["ok"])
-        cleanup = health["NODEB"]["cleanup"]
+        self.assertFalse(health["node-b"]["ok"])
+        cleanup = health["node-b"]["cleanup"]
         summary = json.loads((schedule.REPORTS / cleanup["latest"]).read_bytes())
         self.assertEqual((summary["ok"], summary["error"]), (False, "TimeoutExpired"))
 
@@ -530,39 +535,40 @@ class Storage(unittest.TestCase):
             calls.append(trigger)
             if trigger == "auto-clean":
                 return self.clean()
-            return engine.preview(config, trigger) if trigger else engine.check(config)
+            return engine.preview(self.config, trigger) if trigger else engine.check(self.config)
 
+        mac = dict(node="Mac", peer_node="node-b")
         with patch.object(schedule, "query", side_effect=[engine.check(self.config), {"report": {}}]):
             with self.assertRaises(KeyError):
-                schedule.inspect_node(self.config, "NODEB", True)
+                schedule.inspect_node(mac, "node-b", True)
         self.assertTrue(target.exists())
         self.config["execute_enabled"] = False
         self.save()
         with patch.object(schedule, "query", side_effect=query):
-            paused = schedule.inspect_node(self.config, "NODEB", True)
+            paused = schedule.inspect_node(mac, "node-b", True)
             self.assertTrue(paused["ok"])
             self.assertNotIn("cleanup", paused)
             self.assertEqual(calls, [None, "daily"])
             self.assertTrue(target.exists())
             self.config["execute_enabled"] = True
             self.save()
-            result = schedule.inspect_node(self.config, "NODEB", True)
+            result = schedule.inspect_node(mac, "node-b", True)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["cleanup"]["counts"]["removed"], 1)
             self.assertEqual(calls, [None, "daily", None, "daily", "auto-clean"])
             self.assertFalse(target.exists())
 
     def test_nodeb_cleanup_uses_fixed_ssh_command_and_exit_status(self):
-        reply = dict(node="NODEB", schema=engine.AUTO_SCHEMA, ok=False, error="unfinished receipt")
+        reply = dict(node="node-b", schema=engine.AUTO_SCHEMA, ok=False, error="unfinished receipt")
         output = subprocess.CompletedProcess([], 1, stdout=engine.canonical(reply))
         with patch.object(schedule.subprocess, "run", return_value=output) as ssh:
-            self.assertEqual(schedule.query({"peer": "example-peer"}, "NODEB", "auto-clean"), reply)
+            self.assertEqual(schedule.query({"peer": "example-peer", "node": "Mac", "peer_node": "node-b"}, "node-b", "auto-clean"), reply)
             command, = ssh.call_args.args
-            self.assertEqual(command[-2:], ["example-peer", schedule.REMOTE + "auto-clean"])
+            self.assertEqual(command[-2:], ["example-peer", schedule.remote_command({}) + "auto-clean"])
             self.assertEqual(ssh.call_args.kwargs["timeout"], 180)
             output.returncode = 0
             with self.assertRaisesRegex(ValueError, "清理回执不符"):
-                schedule.query({"peer": "example-peer"}, "NODEB", "auto-clean")
+                schedule.query({"peer": "example-peer", "node": "Mac", "peer_node": "node-b"}, "node-b", "auto-clean")
 
     def test_folder_left_out_is_named_everywhere(self):
         """配置里写明没覆盖的目录：检查、清单、状态都带着它；挪回 roots 就恢复。"""
@@ -584,7 +590,7 @@ class Storage(unittest.TestCase):
         self.assertEqual(engine.check(engine.site_config())["uncovered"], [])
 
     def test_launch_actions_are_scoped(self):
-        active, code, own = False, 0, {n: {"ok": True, "uncovered": []} for n in launch.NODES}
+        active, code, own = False, 0, {n: {"ok": True, "uncovered": []} for n in ("Mac", "node-b")}
         calls = []
 
         def fake(*args, **kwargs):
@@ -600,12 +606,15 @@ class Storage(unittest.TestCase):
             rc = 113 if args == ("print", launch.SERVICE) and not active else 0
             return subprocess.CompletedProcess(args, rc, stdout=f"{launch.PLIST}\n\tlast exit code = {code}\n", stderr="")
 
-        source = REPO / "config/dual-host-example/resident/launchd" / (launch.LABEL + ".plist")
+        source = REPO / "config/dual-host-example/resident/launchd/storage-preview.plist"
         plist = self.base / "agent.plist"
-        plist.write_text(source.read_text().replace("@@MAC_HOME@@", str(self.base)).replace("@@NODE_A_HOME@@", str(self.base)).replace("@@ACCOUNT@@", "agent"))
+        plist.write_text(source.read_text().replace("@@NODE_A_HOME@@", str(self.base)))
+        plist.chmod(0o600)
         base = Path(plistlib.loads(plist.read_bytes())["WorkingDirectory"])
+        base.mkdir(mode=0o700, parents=True)
+        dump(base / "site.json", dict(node="Mac", peer_node="node-b"))
         results = {"Mac": dict(node="Mac", ok=True, execute_enabled=False), "node-b": dict(REMOTE_SITE, ok=True)}
-        with patch.multiple(launch, BASE=base, PLIST=plist, launchctl=fake), patch.object(os, "getuid", return_value=501), \
+        with patch.multiple(launch, BASE=base, PLIST=plist, launchctl=fake), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(results))):
             for action in ("before", "apply", "apply", "verify", "undo", "undo", "restored"):
                 launch.action(action)
@@ -629,7 +638,7 @@ class Storage(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "没有等到"):
                     launch.action("apply")
                 health = launch.BASE / "reports/health.json"
-                dump(health, {n: {"ok": True, "checked_utc": utc(1)} for n in launch.NODES})
+                dump(health, {n: {"ok": True, "checked_utc": utc(1)} for n in ("Mac", "node-b")})
                 with self.assertRaisesRegex(ValueError, "没有等到"):
                     launch.action("verify")
             results["node-b"].pop(engine.AUTO_APPROVAL)
@@ -645,25 +654,21 @@ class Storage(unittest.TestCase):
 
 def render():
     private = Path.cwd() / "private"
-    lines = (REPO / "config/dual-host-example/resident/private.env.example").read_text().splitlines()
-    # Use synthetic placeholder values only. Do not read the site's private file.
-    values = {line.rstrip("="): "example" for line in lines if line and line.endswith("=") and not line.startswith("#")}
-    values.update(NODE_A_HOME=str(Path.cwd() / "mac"), MAC_HOME=str(Path.cwd() / "mac"),
-                  NODE_B_HOME=str(Path.cwd() / "linux"), REMOTE_HOME=str(Path.cwd() / "linux"),
-                  GUEST_HOME=str(Path.cwd() / "guest"),
-                  NODE_A_OUTPUTS=str(Path.cwd() / "outputs"), MAC_OUTPUTS=str(Path.cwd() / "outputs"))
-    private.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    # Use the public synthetic input so that all hashes and site values agree.
+    private.write_bytes((REPO / "config/dual-host-example/fixture.private.env").read_bytes())
+    private.chmod(0o600)
     out = Path.cwd() / "rendered"
     subprocess.run([sys.executable, "-B", "-m", "integration.resident", "render",
                     "--private", private, "--out", out], check=True, cwd=REPO)
     rows = json.loads((out / "INSTALL.json").read_text())["files"]
     installed = [r for r in rows if r["place"].startswith("storage-") or r["path"] == launch.LABEL + ".plist"]
-    assert len(installed) == 14 and all(r["mode"] == "0600" for r in installed)
+    assert len(installed) == 16 and all(r["mode"] == "0600" for r in installed)
     mac = json.loads((out / "storage-node-a/site.json").read_text())
     remote = json.loads((out / "storage-node-b/site.json").read_text())
     engine.verify_execution(mac, "node-a")
     engine.verify_execution(remote, "node-b")
     assert remote["execute_enabled"] is True
+    assert engine.generic.approved(remote)
     print("storage render OK", len(installed))
 
 

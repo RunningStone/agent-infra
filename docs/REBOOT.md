@@ -138,3 +138,9 @@ python3 -m unittest tests.test_reboot_watch tests.test_mac_guest tests.test_cold
 /usr/bin/python3 -IBS runtime/recovery/try_reboot_host.py   # 最后一行应为 ALL PASS
 /usr/bin/python3 -IBS runtime/recovery/try_reboot.py        # 全链路断点恢复演练，最后一行应为 ALL PASS
 ```
+
+## 重启后的每日额度核销
+
+Mac 或其虚拟机重启并恢复成功后，看护按站点的 `after-boot.json` 调用一次 `akmatori_budget_settle.py auto`。仅执行节点重启时不核销。脚本读取看护授权，等待续账锁最多 90 秒，核对六个组件的健康、实例、启动时刻、额度、策略和告警。相同开机编号不会重复记账。核对失败时检查 `cases.log`，可用 `look` 复核，再按独立授权执行 `settle`。回退程序时保留额度账和回执。
+
+常驻 Runner 每次以控制组的实际内存上限计入预算。重启后先核对单元状态、控制组、内存上限及禁用交换空间，再接受新开发位。

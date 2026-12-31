@@ -6,10 +6,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SLOT = RUNTIME / "dev-slot"
@@ -297,6 +301,142 @@ class Sampler(unittest.TestCase):
         self.put(phase="running", lanes=1, reserved_gib=10, cpus="10,22", assigned_cpus=[10], excluded_siblings=[22])
         seen = s(dict(entries=[]))[1]                           # original work on 10/22 is recognized without error and keeps 0-9 untouched
         self.assertEqual((seen["idle_cores"], seen["held_threads"], s.why), ([1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 10, 12, 22], None))
+
+
+@unittest.skipUnless(READY, "控制侧源码不在")
+class OccupancyRelease(unittest.TestCase):
+    """Real ledger, shared lock and publication, with a local imitation of cgroup.events."""
+    def setUp(self):
+        from lf_booking_put import PatientStore
+        from lf_site_book import SiteBook
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        lock = root/"site.lock"
+        lock.touch(mode=0o600)
+        self.state = PatientStore(root, lock)
+        self.path = root/"dev-occupancy.json"
+        self.now = 1000
+        self.clock = lambda: self.now
+        self.book = SiteBook(self.state, self.path, self.clock)
+        self.run = "seat-000001"
+        self.entry = dict(kind="lf_dev", run=self.run, phase="EXITING", contract_sha256="a"*64,
+                          cores=list(CORES), protected_threads=[n+12 for n in CORES], memory_peak_bytes=16<<30)
+        with self.state.transaction(initialize=dict(snapshot_v1=dict(revision=1, site="nodeb", entries=[self.entry]),
+                                                    runs={self.run:{"state":"EXITED"}})):
+            pass
+        self.group = root/light.UNIT
+        group = mock.patch.object(light, "GROUP", str(self.group))
+        group.start()
+        self.addCleanup(group.stop)
+        with self.book.atomic():
+            pass
+        self.old = self.path.read_bytes()
+
+    def free(self):
+        with self.book.atomic() as (ledger, db):
+            ledger["entries"][0]["phase"] = "RETAINED"
+            db["runs"][self.run]["state"] = "FREED"
+
+    def listed(self):
+        return json.loads(self.path.read_bytes())
+
+    def test_resident_clears_the_last_return_without_another_request(self):
+        from lf_site_service import Service
+        service = Service.__new__(Service)
+        service.book, service.clock = self.book, self.clock
+        service.private = SimpleNamespace(read=lambda: {"steps":{},"box":None})
+        service.endpoint = SimpleNamespace(tick=lambda: None, deliver_usage=lambda: None)
+        service.reconcile = service.measure_disk = lambda: None
+        service.listen = lambda *args: None
+        service.box_sock = None
+        service.seen_dead, service.alert = {}, mock.Mock()
+        service.offering, service.stopping = threading.RLock(), threading.Event()
+        ready = threading.Event()
+        thread = threading.Thread(target=service.run, kwargs={"ready":ready.set})
+        thread.start()
+        try:
+            self.assertTrue(ready.wait(2))
+            self.free()
+            end = time.monotonic()+4
+            while self.listed()["jobs"] and time.monotonic()<end:
+                time.sleep(.05)
+            self.assertEqual((self.listed()["revision"], self.listed()["jobs"]), (2, []))
+        finally:
+            service.stopping.set()
+            thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        service.alert.assert_not_called()
+
+    def test_failed_ledger_commit_keeps_the_old_occupancy(self):
+        with mock.patch("lf_store.publish", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.free()
+        self.book.refresh_returned()
+        self.assertEqual(self.state.read()["runs"][self.run]["state"], "EXITED")
+        self.assertEqual(self.path.read_bytes(), self.old)
+
+    def test_unreadable_ledger_or_failed_sync_cannot_clear_occupancy(self):
+        self.free()
+        with mock.patch("lf_store.read_image", side_effect=ValueError("torn ledger")), self.assertRaises(ValueError):
+            self.book.refresh_returned()
+        with mock.patch("lf_site_book.os.fsync", side_effect=OSError("ledger sync failed")), self.assertRaises(OSError):
+            self.book.refresh_returned()
+        self.assertEqual(self.path.read_bytes(), self.old)
+        self.book.refresh_returned()
+        self.assertEqual(self.listed()["jobs"], [])
+
+    def test_restarts_clear_once_and_retry_a_failed_write(self):
+        from lf_site_book import SiteBook
+        self.free()
+        committed = self.state.path.read_bytes()
+        after_restart = SiteBook(self.state, self.path, self.clock)
+        with mock.patch("lf_site_book.swap", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            after_restart.refresh_returned()
+        self.assertEqual(self.path.read_bytes(), self.old)
+        after_restart.refresh_returned()
+        empty = self.path.read_bytes()
+        self.now += 6
+        SiteBook(self.state, self.path, self.clock).refresh_returned()
+        self.assertEqual((self.listed()["revision"], self.listed()["jobs"]), (2, []))
+        self.assertEqual((self.path.read_bytes(), self.state.path.read_bytes()), (empty, committed))
+
+    def test_refresh_rechecks_after_a_new_booking_takes_the_lock(self):
+        from lf_site_book import occupancy
+        self.free()
+        first_read = threading.Event()
+        parsed = light.read
+        def noticed(*args):
+            result = parsed(*args)
+            first_read.set()
+            return result
+        new_run = "seat-000002"
+        with ThreadPoolExecutor(max_workers=1) as workers, mock.patch.object(light, "read", noticed):
+            with self.state.transaction() as db:
+                refresh = workers.submit(self.book.refresh_returned)
+                self.assertTrue(first_read.wait(2))
+                # The new arm holds site.lock and publishes its reservation before committing it.
+                ledger = db["snapshot_v1"]
+                ledger["entries"].append(dict(self.entry,run=new_run,phase="RESERVED"))
+                ledger["revision"] += 1
+                db["runs"][new_run] = {"state":"ARMED"}
+                self.book.write(occupancy(ledger, db, self.now))
+            refresh.result(timeout=3)
+        self.assertEqual([j["run"] for j in self.listed()["jobs"]], [new_run])
+
+    def test_live_or_unreadable_cgroup_keeps_the_old_occupancy(self):
+        self.free()
+        self.group.mkdir()
+        events = self.group/"cgroup.events"
+        for content in ("populated 1\nfrozen 0\n", "unreadable\n"):
+            with self.subTest(content=content):
+                events.write_text(content)
+                self.book.refresh_returned()
+                with self.book.atomic():
+                    pass
+                self.assertEqual(self.path.read_bytes(), self.old)
+        events.write_text("populated 0\nfrozen 0\n")
+        self.book.refresh_returned()
+        self.assertEqual(self.listed()["jobs"], [])
 
 
 @unittest.skipUnless(READY, "控制侧源码不在")

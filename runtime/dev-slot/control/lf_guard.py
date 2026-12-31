@@ -88,7 +88,7 @@ class Admission:
     """Single owner of the mutation lock. Native.fence may re-enter from an already locked issue."""
     def __init__(self,installed,issue,supervisor_module,store,gates,clock):
         self.i,self.issue,self.module=installed,issue,supervisor_module
-        need(same(installed.order["fixed_cores"],list(NODEB_POOL)) and installed.order["base"]["memory_peak_bytes"]==6144*(1<<20),"permanent Runner ceiling")
+        need(same(installed.order["fixed_cores"],list(NODEB_POOL)),"unapproved core pool")
         self.sup,self.client=issue.sup,issue.client
         self.store,self.gates,self.now=store,gates,clock
 

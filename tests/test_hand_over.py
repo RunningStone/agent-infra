@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
         self.private.write_text("NODEB_SSH=someone@example\nNODEB_HOME=/nodeb\nMAC_HOME=/mac\n")
         self.private.chmod(0o600)
         self.count = 0
-        for target, name, value in ((phase, "STATE", self.base / "phase.json"), (phase, "HAND_OVER_OPEN", True), (phase, "run", self.run_step),
+        for target, name, value in ((phase, "STATE", self.base / "phase.json"), (phase, "run", self.run_step),
                                     (phase, "tell", self.tell), (phase, "version", lambda: VERSION), (phase, "installed", lambda private: None),
                                     (phase, "seat_left", lambda: self.world()["seat"]), (phase.signal, "signal", mock.Mock()),
                                     (seat.Seat, "send", lambda one, text: watch.take(self.copy, text)), (seat, "general_containers", lambda s: set())):
@@ -375,7 +375,7 @@ class Consent(Base):
         self.assertEqual(self.call("back-to-trial"), 0)
         self.assertEqual(self.call("hand-over", "--go", other), 2)
 
-    def test_it_stays_locked_in_this_version(self):
+    def test_it_can_be_locked_again(self):
         self.agree()
         with mock.patch.object(phase, "HAND_OVER_OPEN", False):
             self.refused("这一版没有开放交接")

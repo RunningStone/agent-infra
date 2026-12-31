@@ -147,7 +147,9 @@ class EvalSide(unittest.TestCase):
             for core in (0, 2, 4, 5, 6, 7, 8, 9, 21):
                 for phase in ("arm", "start"):
                     self.assertEqual(self.long([core], phase), [site_pool.SEAT_CORES])
-            self.assertEqual((self.long([3]), self.long([1, 3])), ([], ["idle-physical-cores"]))      # 席位之外只剩 1、3，还要留一个
+            self.assertEqual((self.long([3]), self.long([1, 3])), ([], []))     # 席位之外只剩 1、3，正好给长票
+            with patch.dict(self.booking, unrealized_cores=1):
+                self.assertEqual((self.long([3]), self.long([1, 3])), ([], ["idle-physical-cores"]))
             self.idle = [1, 3, 5, 6, 7]
             self.assertEqual(self.short(3), (["idle-physical-cores"], []))
 

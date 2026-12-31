@@ -14,7 +14,7 @@ sys.path[:0] = [str(SLOT/"control"), str(SLOT/"site-eval")]
 import lf_fixed_cores as cores
 from lf_protocol import digest, NODEB_CORES, nodeb_threads, nodeb_limits, SLOTS, GIB, MIB, Refused, Wait
 from lf_limits import verify_unit, verify_limits, LIMIT, DROPIN
-from lf_booking_v1 import reserve, phase
+from lf_booking_v1 import StationSampler, reserve, phase
 from lf_nodeb import relabel_receipt
 
 
@@ -108,7 +108,7 @@ class Budget(unittest.TestCase):
                            observed_at=1000, route_epoch=1, booking_sha256=digest(self.booking))
         self.facts = dict(observed_at=1000,manager_cores=0,peer_clear=True,attribution_verified=True,
                           sources_disjoint=True,root_device="root",data_device="root",
-                          memory_available=62*GIB+128*MIB,swap_free=1,root_used=10*GIB,
+                          memory_available=62*GIB+128*MIB,runner_memory_max_bytes=6*GIB,swap_free=1,root_used=10*GIB,
                           root_available=100*GIB,data_available=100*GIB,
                           siblings={str(k):[k,k+12] for k in range(12)}, idle_cores=list(range(12)), held_threads=[],
                           coexist_approved=True,all_swap_disabled=True,root_io_pct=2,data_io_pct=2)
@@ -131,6 +131,20 @@ class Budget(unittest.TestCase):
         self.assertEqual((row["cores"],row["protected_threads"],row["memory_peak_bytes"]),([],[],0))
         self.facts["swap_free"] = 0
         self.assertFalse(relabel_receipt(self.ledger,self.booking,self.facts,1000)["eligible"])
+
+    def test_station_sample_preserves_the_legacy_runner_row(self):
+        def proof(ledger, booking, facts):
+            return dict(at=facts["observed_at"], sample_sha256=digest(facts), ledger_sha256=digest(ledger), measured={},
+                        peer_clear=True, attribution_verified=True, sources_disjoint=True, coexist_approved=True,
+                        all_swap_disabled=True)
+        resources = Mock(sibling_set=lambda n: {n, n+12})
+        sample = StationSampler(resources, "/", proof, 1)
+        for seen in (None, 0):
+            self.ledger["entries"][0]["memory_seen_bytes"] = seen
+            before = copy.deepcopy(self.ledger["entries"])
+            with patch("lf_booking_v1.sample_parallel", return_value=(self.booking, dict(self.facts))):
+                sample(self.ledger)
+            self.assertEqual(self.ledger["entries"], before)
 
     def test_trial_race_even_if_previous_offer_permitted_coexistence(self):
         self.trial.refusal.return_value = "trial budget full"

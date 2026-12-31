@@ -25,7 +25,9 @@ STOPPED, STUCK = "ComputeMacGuestStopped", "ComputeMacGuestNotRestarted"
 # Do not send annotations, arbitrary label text or identifiers to the conversation.
 NEW_SPACE_ALERTS = frozenset({"ComputeGuestSpaceLow", "ComputeGuestDiskNearlyFull",
                               "ComputeJobSpoolTooLarge", "ComputeSchedulerLogsTooLarge"})
-KNOWN = NEW_SPACE_ALERTS | frozenset("""
+FORWARD_WARNINGS = frozenset({"ComputeAkmatoriInvestigationFailing"})
+SPLIT_EVENTS = NEW_SPACE_ALERTS | FORWARD_WARNINGS
+KNOWN = SPLIT_EVENTS | frozenset("""
 ComputeQueueUnavailable ComputeGuestReserve ComputeIdentityControllerUnavailable
 ComputeResidentIntakeClosed ComputeResidentSchedulerUnavailable
 ComputeMacExecutionLeaseUnhealthy ComputeNODEBExecutionLeaseUnhealthy
@@ -91,11 +93,11 @@ def fetch():
 
 def incident(row, now):
     labels = row["labels"]
-    if labels.get("severity") != "critical" or stamp(row["endsAt"]) <= now:
+    name = labels["alertname"]
+    if (labels.get("severity") != "critical" and name not in FORWARD_WARNINGS) or stamp(row["endsAt"]) <= now:
         return None
     status = row["status"]["state"]
     require(status in ("active", "suppressed", "unprocessed"))
-    name = labels["alertname"]
     if name not in KNOWN:
         name = "UnknownCritical"
     site = "nodeb" if labels.get("node") == "nodeb" or "NODEB" in name else "mac"
@@ -200,7 +202,7 @@ def update(state, rows, now, close_budget=resolve_budget, down=True):
 
     for key, (name, site, started, until, active) in seen.items():
         # The old poller ignores space_events, so a whole recovery can pass unseen during rollback.
-        if active and name in NEW_SPACE_ALERTS and key in events and started > events[key]["start"]:
+        if active and name in SPLIT_EVENTS and key in events and started > events[key]["start"]:
             append(state, events.pop(key), now, True)
         if key not in events and active:
             events[key] = dict(name=name, site=site, start=started, until=until, missing=None)
@@ -285,7 +287,7 @@ def tick(path, now, poll=fetch, queue=enqueue, local=notify, show=show, ask=gues
         if state["complete"] and item["missing"] is not None and now - item["missing"] >= 20:
             append(state, item, now, True)
             del events[key]
-        elif item["name"] in NEW_SPACE_ALERTS:
+        elif item["name"] in SPLIT_EVENTS:
             state.setdefault("space_events", {})[key] = events.pop(key)
     store(path, state)
     remind(path, state, now, show)

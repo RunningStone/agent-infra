@@ -75,8 +75,9 @@ class Place(unittest.TestCase):
         (self.h/"devslot-runtime/devslot").mkdir()
         g = self.h/"cg/r"
         g.mkdir(parents=True)
-        for k, v in (("memory.max", "6442450944"), ("memory.swap.max", "0"), ("cpu.max", "300000 100000")):
-            (g/k).write_text(v+"\n")
+        self.runner_limits = {"memory.max": str(12 << 30)+"\n", "memory.swap.max": "0\n", "cpu.max": "400000 100000\n"}
+        for k, v in self.runner_limits.items():
+            (g/k).write_text(v)
         (self.h/"cg/site").mkdir()
         (self.h/"cg/site/memory.max").write_text("268435456\n")
         self.write("units.json", dict(units={"remote-runner.service": dict(MainPID="4242", ActiveState="active", ControlGroup="/r")}))
@@ -127,7 +128,7 @@ class Place(unittest.TestCase):
             p = subprocess.run([sys.executable, "-IBS", "-" if piped else str(self.root/"lf-site/code/nodeb_place.py"), verb, *args], env=env, stdin=text if piped else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(p.returncode == 0, ok, verb+": "+p.stdout)
-        self.assertEqual((self.h/"cg/r/memory.max").read_text(), "6442450944\n", verb+" touched the Runner")
+        self.assertEqual({k: (self.h/"cg/r"/k).read_text() for k in self.runner_limits}, self.runner_limits, verb+" touched the Runner")
         return p.stdout
 
     def test_no_word_that_reloads(self):
@@ -561,6 +562,26 @@ class Place(unittest.TestCase):
         for v in (*BACK, *FORWARD):
             self.go(v)
         self.assertIn("lf-seat-000001", p.read_text())
+
+    def test_site_reseals_after_runner_resize_with_unchanged_legacy_row(self):
+        for v in FORWARD:
+            self.go(v)
+        p = self.root/"lf-site/authority/order.json"
+        base = json.loads(p.read_bytes())["runner_base"]
+        self.assertEqual(base["memory_peak_bytes"], 6442450944)
+        ledger = self.root/"lf-site/ledger/state.json"
+        state = json.loads(ledger.read_bytes())
+        state["snapshot_v1"]["entries"] = [dict(base, memory_seen_bytes=None)]
+        ledger.write_text(json.dumps(state))
+        prior = ledger.read_bytes()
+
+        self.go("unsite")
+        self.runner_limits.update({"memory.max": str(16 << 30)+"\n", "cpu.max": "max 100000\n"})
+        for k, v in self.runner_limits.items():
+            (self.h/"cg/r"/k).write_text(v)
+        self.go("site")
+        self.assertEqual(json.loads(p.read_bytes())["runner_base"], base)
+        self.assertEqual(ledger.read_bytes(), prior)
 
     def test_eval_action_running(self):
         """锁被占着：等 20 秒，还占着就什么都不动。"""

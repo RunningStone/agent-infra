@@ -26,8 +26,8 @@ TRIAL, HANDED_OVER = "trial", "handed-over"
 RETURNING = "returning"
 STEP_SECONDS = 120
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10")
-# 这一版没有开放交接。三条开放条件写在 integration/README.md「总开关」，都做完、主人同意后，随新版本改成 True。
-HAND_OVER_OPEN = False
+# 这一版开放了交接，每次还是要一份主人的同意记录。改回 False 就又一律拒绝，已经交接的照样退得回。
+HAND_OVER_OPEN = True
 
 
 # 放行方和这条命令共用的那把锁在装到 Mac 上的这个文件里，这里用的是同一份
@@ -496,7 +496,7 @@ def main(argv=None):
     first.add_argument("--allow", type=business_key, action="append", default=[])
     commands.add_parser("allow", help="测试期名单里加一个业务键").add_argument("key", type=business_key)
     commands.add_parser("drop", help="名单里撤下一个业务键；它还有在途的票，或账读不出，就拒绝").add_argument("key", type=business_key)
-    over = commands.add_parser("hand-over", help="交接。这一版锁住了，一律拒绝")
+    over = commands.add_parser("hand-over", help="交接。要对得上一份主人同意的记录，只能用一次")
     over.add_argument("--go", type=business_key, required=True, help="主人同意的那条消息的号，记录在状态文件旁边的 consents/ 里")
     back = commands.add_parser("back-to-trial", help="退回测试期：先停新派工和新开位，等 Mac 通用作业和远端节点席位自己还完；可以重复跑")
     for one in (over, back):
