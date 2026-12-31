@@ -1,5 +1,5 @@
 """Offline queue, cut and reservation checks. Does not execute a submitted program."""
-from tests.runtime_fixture import RUNTIME
+from tests.runtime_fixture import CONSTANTS, RUNTIME
 import hashlib
 import json
 import os
@@ -79,6 +79,39 @@ class ParallelSeat(unittest.TestCase):
                 inspect(previous=prior)
             sup.queue = lambda: []
             self.assertEqual(inspect(previous=prior)["ids"], [])
+
+    def test_carry_adapter_waits_for_the_same_running_seat(self):
+        from lf_parallel import peer_record
+        from lf_protocol import GEN, Refused, key, verify_native
+        from lf_resident import Carry
+        c=dict(self.c,locator_until=20000,return_by=19000,generation=GEN)
+        row={**self.row, "jobleaseduration": 2400, CONSTANTS["NAMESPACE"]+"contractsha256": key(c)["contract_sha256"]}
+        held=verify_native(c,dict(row,jobstatus=5,holdreasoncode=15,numjobstarts=0,
+                                  remotehost=None,jobcurrentstartdate=None),held=True)
+        lease=dict(lease_id="lease-1",fence=1,instance_id="seat-1",claimed_at=102,lease_until=200)
+        record=dict(state="EXECUTING",contract=c,key=key(c),held=held,start=101,release_at=100,
+                    send_intent=100,handle="holder-1",lease=lease)
+        p=dict(peer_record(c,held,row,100),handle=record["handle"],lease=lease,approved=True,
+               gate_closed=True,identity_proven=True,transfer=False,stable=True,phase="EXECUTING",
+               observed_at=110,hard_until=c["hard_until"],watch_until=160,consumed=True,carry_authorized=True)
+        control=SimpleNamespace(store=SimpleNamespace(snapshot=lambda:dict(allocations={c["allocation_id"]:record})),
+                                verify=key)
+        def eval_check(sup,rows,locator,previous,**options):
+            return dict(ids=[r["globaljobid"] for r in rows],peers={"nodeb/development":{}})
+        carry=Carry(control,eval_check,lambda r:p,lambda:110)
+        sup=SimpleNamespace(queue=lambda:[row])
+        first=carry.inspect(sup,20000)
+        for change in (dict(numjobstarts=0),dict(remotehost=None),dict(jobstatus=6),dict(jobstatus=1),
+                       dict(jobstatus=5)):
+            with self.subTest(change=change), patch.dict(row,change), self.assertRaises(dev_hooks.Settling):
+                carry.inspect(sup,20000,previous=first)
+            self.assertEqual(carry.inspect(sup,20000,previous=first),first)
+        for change in (dict(numjobstarts=2),dict(remotehost=dev_hooks.SLOTS["mac"]),dict(jobcurrentstartdate=102)):
+            with self.subTest(change=change), patch.dict(row,change), self.assertRaises(Refused):
+                carry.inspect(sup,20000,previous=first)
+        with patch.object(sup,"queue",return_value=[]), self.assertRaises(dev_hooks.Settling):
+            carry.inspect(sup,20000,previous=first)
+        self.assertEqual(carry.inspect(sup,20000,previous=first),first)
 
     def unstarted(self, short):
         if short:

@@ -1,6 +1,6 @@
 """The development seat from the opening order to the returned machine: the real driver, desk, site service and ledgers,
 with a pretended HTCondor, unit and switch script. One process, a pretended clock, no signals, no subprocess."""
-from tests.runtime_fixture import RUNTIME
+from tests.runtime_fixture import CONSTANTS, RUNTIME
 import json
 import os
 import runpy
@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -177,12 +178,13 @@ class IO:
         self.w, self.image, self.exports = world, ep_gate(), {}
     def verify_binding(self): return True
     def check_peers(self, proof): return True
-    def waiting(self, c, running): return True
+    def waiting(self, c, running):
+        return self.w.ms-1000*running["JobCurrentStartDate"] >= self.w.native.owner_delay_ms
     def alert(self, where, why): self.w.alerts.append(str(where)+" "+str(why))
     def export(self, run, tag, value): need(self.exports.setdefault((run, tag), encode(value)) == encode(value), "changed export")
     def compare_and_reload(self, before, after): self.image = after
     def gates(self):
-        busy = self.w.native.busy
+        busy = self.w.native.busy or self.w.now < (self.w.native.idle_at or 0)
         return dict(site="nodeb", generation=GEN, slot=SLOTS["nodeb"], image=digest(self.image), effective=digest(self.image), peer_gates_intact=True,
                     report=dict(dev_slot=dict(State="Claimed" if busy else "Unclaimed", Activity="Busy" if busy else "Idle")))
 
@@ -191,6 +193,13 @@ class Native:
     """HTCondor and the Mac's transport. Everything the driver sends is counted."""
     def __init__(self, world):
         self.w, self.row, self.sent, self.released, self.busy, self.history = world, None, 0, 0, False, None
+        self.start_delay, self.transfer_delay = 1, 1
+        self.pending_delay = self.host_delay = self.history_gap = self.overlap = 0
+        self.owner_delay_ms = self.lookup_ms = self.close_ms = self.owner_ms = 0
+        self.match_at = self.cold_at = self.idle_at = None
+        self.returned_row = self.result_bytes = None
+        self.transfer_at = None
+        self.denied, self.denials = {}, []
 
     def _bind(self, c):
         g, r = self.w.allocator.authority(c)
@@ -215,7 +224,14 @@ class Native:
         if packet["op"] == "free":
             h = self.w.store.snapshot()["allocations"][c["allocation_id"]]["history"]
             self.w.site.retirement(c, h["history_sha256"], h["manifest_sha256"], h["job"])
-        return decode(self.w.wire(packet["op"], encode(packet)))
+        op = packet["op"]
+        if op in self.denied and self.denied[op]():
+            answer = dict(packet, code="DENIED", body=dict(state=None, retry_at=None))
+        else:
+            answer = decode(self.w.wire(op, encode(packet)))
+        if answer["code"] == "DENIED":
+            self.denials.append((op, self.w.now))
+        return answer
 
     def fence(self, c):
         if self.w.others:
@@ -234,8 +250,11 @@ class Native:
 
     def issue(self, c):
         self.sent += 1
-        self.row = dict(native_ad(c), GlobalJobId="submit@submit#%d.0#%d" % (40+self.sent, T0), ClusterId=40+self.sent, ProcId=0, JobStatus=5,
-                        HoldReasonCode=15, NumJobStarts=0)
+        ad = native_ad(c)
+        self.row = dict(ad, GlobalJobId="submit@submit#%d.0#%d" % (40+self.sent, T0), ClusterId=40+self.sent, ProcId=0, JobStatus=5,
+                        HoldReasonCode=15, NumJobStarts=0, JobLeaseDuration=2400,
+                        Iwd=f"/home/{ad['Owner']}/{CONSTANTS['NAMESPACE']}-lf-dev/{c['allocation_id']}")
+        self.match_at = self.transfer_at = self.returned_row = self.result_bytes = None
         self.w.fault("issue")
         return dict(job="%d.0" % (40+self.sent))
 
@@ -244,35 +263,155 @@ class Native:
             raise TimeoutError("line down")
         if self.w.deaf:
             raise Wait("scheduler did not answer: timeout")
-        if self.row and self.row["JobStatus"] == 2 and self.w.leaves and self.w.now >= self.row["JobCurrentStartDate"]+31:      # nobody claimed it
-            row = dict(self.row, JobStatus=4, LastRemoteHost=c["slot"], CompletionDate=self.w.now, ExitCode=65, ExitBySignal=False)
-            row.pop("RemoteHost")
-            self.row, self.history, self.busy = None, row, False
-        if self.history:
+        self.w.ms += self.lookup_ms
+        if hasattr(self, "adapter"):
+            return self.adapter.lookup(c)
+        self.advance(c)
+        if self.history and self.history["CIRunId"]==c["allocation_id"]:
             return dict(source="history", row=self.history)
         return self.row and dict(source="queue", row=self.row)
+
+    def advance(self, c):
+        if self.row and self.match_at is not None and self.row["JobStatus"] in (1, 5):
+            if self.w.now >= self.match_at:
+                self.row.update(JobStatus=2, NumShadowStarts=1, JobCurrentStartDate=self.match_at)
+                self.row.pop("HoldReasonCode", None)
+                self.match_at, self.busy = None, True
+            elif self.w.now < self.match_at-self.pending_delay:
+                self.row["JobStatus"] = 1
+            else:
+                self.row["JobStatus"] = 5
+        if self.row and self.row["JobStatus"] == 2:
+            elapsed = self.w.now - self.row["JobCurrentStartDate"]
+            if elapsed >= self.host_delay:
+                self.row.setdefault("RemoteHost", c["slot"])
+            if elapsed >= self.start_delay and self.row.get("NumJobStarts", 0) == 0:
+                self.row["NumJobStarts"] = 1
+            if self.cold_at is not None and self.w.now >= self.cold_at:
+                self.row.update(JobStatus=5, LastRemoteHost=self.row.pop("RemoteHost"))
+                self.busy = False
+            elif self.w.leaves and elapsed >= 31 and self.row.get("NumJobStarts")==1:  # nobody claimed it
+                self.begin_transfer(c, self.row["JobCurrentStartDate"]+31)
+        if self.returned_row is not None and self.w.now >= self.transfer_at+self.transfer_delay:
+            done = self.transfer_at+self.transfer_delay
+            if self.w.now >= done+self.overlap:
+                self.row = None
+            if self.w.now >= done+self.history_gap:
+                self.history = self.returned_row
+            self.busy = self.row is not None
+            if self.row is None and self.history is not None:
+                self.returned_row = None
 
     def release(self, c, held, F):
         self.released += 1
         self.w.site.change_matcher(c, held, F, ep_gate(), ep_gate(c, held, F))
         if self.w.matches:
-            self.row = dict(self.row, JobStatus=2, NumJobStarts=1, RemoteHost=c["slot"], JobCurrentStartDate=self.w.now)
-            self.row.pop("HoldReasonCode")
-            self.busy = True
+            self.match_at = self.w.now+2*self.pending_delay
+            self.advance(c)
 
     def close(self, c, running=None):
+        self.w.ms += self.close_ms
         self._bind(c)                                           # a ticket closed before its first check is not known there yet
         self.w.site.seal_matcher(c, running, ep_gate())
-    def check_owner(self, c, running): need(self.w.site.owner_verified(c, running) is True, "owner")
+    def check_owner(self, c, running):
+        from lf_bridge import GateBridge
+        self.w.ms += self.owner_ms
+        bridge = SimpleNamespace(site=self.w.site, matcher_image=lambda c:ep_gate())
+        return GateBridge.owner_verified(bridge, c, running)
     def remove_exception(self, c, r): self.w.log.append("hold-restored")
     def isolate(self, c, r): self.w.alerts.append("isolate "+str(r.get("alarm")))
     def alert(self, run, why): self.w.alerts.append(why)
 
+    def begin_transfer(self, c, at):
+        self.row["JobStatus"], self.transfer_at = 6, at
+        code = 65
+        if hasattr(self, "adapter"):
+            from lf_wait_v1 import wait
+            run = c["allocation_id"]
+            def read(tag):
+                raw = self.w.io.exports.get((run, tag))
+                if raw is None:
+                    raise FileNotFoundError(tag)
+                return decode(raw)
+            clock = SimpleNamespace(now=self.w.clock, mono=self.w.clock, sleep=mock.Mock(side_effect=AssertionError("waiter still live")))
+            code, result=wait(read("grant"), projection(self.row),
+                              {"name": c["slot"], CONSTANTS["NAMESPACE"]+"generation": GEN},clock,read)
+            self.result_bytes=encode(result)
+        self.returned_row = dict(self.row, JobStatus=4, LastRemoteHost=c["slot"], CompletionDate=at+self.transfer_delay,
+                                 ExitCode=code, ExitBySignal=False)
+        self.returned_row.pop("RemoteHost", None)
+
     def retire(self, c, r):
+        if self.row and self.row["JobStatus"] == 2 and self.row.get("NumJobStarts") == 1:
+            self.begin_transfer(c, self.w.now)
+        if hasattr(self, "adapter"):
+            return self.adapter.retire(c, r)
+        obs = self.lookup(c)
+        if obs and obs["source"] == "queue" and obs["row"]["JobStatus"] == 6:
+            return None
         self.row, self.busy = None, False
         return dict(job=r["held"]["GlobalJobId"] if r.get("held") else None, key=key(c), native_ok=r["reason"] == "OK", accepted=r["reason"] == "OK",
                     starts=1 if r.get("start") else 0, idle=True, transfer_done=True, ended_at=self.w.now, history_sha256=digest("history"),
                     manifest_sha256=r["exit"]["manifest_sha256"], retention_id="kept")
+
+    def checked_readbacks(self):
+        """Run Home's real lookup, guarded removal and retirement against pretend ClassAds and waiter exports."""
+        from lf_custody import Custody
+        from lf_home import Live
+        from lf_resident import Native as MacNative
+        resident = HERE.parent/"resident"
+        sup = SimpleNamespace(root=self.w.root, rows=self.query, submit_exec=())
+        guard = SimpleNamespace(sup=sup, now=self.w.clock,
+                                i=SimpleNamespace(order={"allow_cancel_cold":True},pin={"order_sha256":"0"*64}),
+                                store=self.w.store, gates=self.w.management, read_authority=None, lock=lambda _:nullcontext())
+        permit = Custody(guard, self.w.site, self)
+        def cancel(c,r,obs):
+            def remove(argv,**kwargs):
+                need(argv[:2]==["/usr/bin/condor_rm","-constraint"],"fake only cancels this job")
+                need(self.row["JobStatus"] in (1,5) and self.row.get("NumJobStarts",0)==0,"not cold")
+                self.history = dict(self.row, JobStatus=3, CompletionDate=self.w.now)
+                self.row = None
+            with mock.patch("peers.require_releasable"), mock.patch("lf_custody.subprocess.run", side_effect=remove):
+                permit.remove_cold_once(c,r,obs)
+        self.adapter = MacNative.__new__(MacNative)
+        self.adapter.now = self.w.clock
+        self.adapter.b = SimpleNamespace(journal=self.w.management, cold_cancel_approved=permit.cold_cancel_approved,
+                                         remove_cold_once=cancel, never_started_history=permit.never_started_history,
+                                         verify_history=permit.verify_history)
+        self.adapter.client = SimpleNamespace(binding=True, inspect=lambda:True, command=self.submit_command,
+                                              p=dict(submit_id="fake",schedd_address_sha256="0"*64))
+        shared = resident/"shared"
+        def program(c,peers=()):
+            self.contract = c
+            if getattr(self, "image_run", None)!=c["allocation_id"]:
+                with mock.patch.object(sys,"path",[str(resident/"supervisor"),str(shared),*sys.path]):
+                    import long_native
+                    base = SimpleNamespace(shared=shared,native=long_native,
+                                           pins={"reference/shared/native.py":digest((shared/"native.py").read_bytes())})
+                    self.source = Live.program(base,c,peers)
+                self.image_run = c["allocation_id"]
+            return self.source
+        self.adapter.base = SimpleNamespace(program=program)
+
+    def query(self, name, args, attrs):
+        self.advance(self.contract)
+        row = self.row if name=="condor_q" else self.history
+        want = set(attrs.lower().split(","))
+        return [{k:v for k,v in row.items() if k.lower() in want}] if row and row["CIRunId"]==self.contract["allocation_id"] else []
+
+    def submit_command(self, argv, data):
+        code = argv[-1]
+        env = {"__name__":"fake_submit"}
+        exec(code,env)
+        def native(name,*args):
+            return encode(self.query(name,args,args[args.index("-attributes")+1]))
+        env.update(where=lambda req:"bound",native=native,checked_file=lambda *args:self.result_bytes)
+        try:
+            out = dict(ok=True,value=env["perform_long"](decode(data)))
+        except (ValueError, KeyError, TypeError) as problem:
+            error = str(problem) if isinstance(problem,env["Refused"]) else type(problem).__name__
+            out = dict(ok=False,error=error,native_readback=getattr(problem,"native_readback",None))
+        return encode(out)
 
 
 class World:
@@ -340,6 +479,12 @@ class World:
             self.faults.remove(name)
             raise TimeoutError(name)
 
+    @property
+    def now(self): return self.ms//1000
+
+    @now.setter
+    def now(self, value): self.ms = 1000*value
+
     def clock(self): return self.now
 
     def wire(self, op, raw):
@@ -387,7 +532,9 @@ class World:
         window = lambda o, g, c: dict(generation=GEN, approved=True, opens=self.now+3, renew_at=self.now+2000, priority=0, active_at=self.now-1000,
                                       locator_until=T0+20*86400)
         self.allocator = Allocator(self.store, self.profiles, self.clock, window, self.reserve)
-        self.control = Control(self.store, self.clock, self.desk, self.native, self.native, self.profiles, self.allocator.authority, self.desk.current, desk_module.still)
+        self.control = Control(self.store, self.clock, self.desk, self.native, self.native, self.profiles,
+                               self.allocator.authority, self.desk.current, desk_module.still,
+                               mono=lambda:self.ms*1_000_000)
 
     def reserve(self, c):
         if self.others:
@@ -464,7 +611,7 @@ class World:
             if self.rows() and self.last()["state"] == state:
                 return self.last()
             self.second(**k)
-        raise AssertionError("still %s after %d s; %s" % (self.rows() and {x: self.last().get(x) for x in ("state", "reason", "alarm", "resume")}, most, self.alerts[-5:]+self.trouble[-5:]))
+        raise AssertionError("still %s after %d s; %s" % (self.rows() and {x: self.last().get(x) for x in ("state", "reason", "alarm", "resume", "why")}, most, self.alerts[-5:]+self.trouble[-5:]))
 
     def jump(self, seconds, step=9):
         end = self.now+seconds
@@ -499,6 +646,330 @@ class Seat(unittest.TestCase):
         self.w.want()
         self.w.second(60)
         self.assertEqual((self.w.rows(), self.w.units, self.w.native.sent), ({}, 0, 0))
+
+    def test_native_start_and_transfer_readbacks(self):
+        for delay in (0, 1, 3):
+            with self.subTest(delay=delay):
+                w = World()
+                try:
+                    w.native.checked_readbacks()
+                    w.native.start_delay = w.native.transfer_delay = delay
+                    w.ctl("open", "30")
+                    for _ in range(30):
+                        if w.native.released:
+                            break
+                        w.second()
+                    self.assertEqual(w.native.released, 1)
+                    F = w.last()["release_at"]
+                    for _ in range(delay):
+                        r = w.last()
+                        self.assertEqual((r["state"], r.get("start"), r.get("lease"), r.get("why")),
+                                         ("MATCHING", None, None, None))
+                        self.assertEqual(w.starts, [])
+                        w.second()
+                    r = w.until("EXECUTING")
+                    self.assertEqual((r["start"], w.native.released, len(w.starts)), (F, 1, 1))
+                    w.ctl("close")
+                    for _ in range(80):
+                        if w.native.transfer_at is not None:
+                            break
+                        w.second()
+                    for _ in range(delay):
+                        self.assertEqual((w.native.row["JobStatus"], w.last()["state"], w.last().get("history")),
+                                         (6, "DRAINING", None))
+                        w.second()
+                    r = w.until("RELEASED")
+                    self.assertEqual((r["release"]["outcome"], w.native.history["JobStatus"], w.unit.identity),
+                                     ("OK", 4, None))
+                finally:
+                    w.close()
+
+    def test_native_publication_order_including_history_gap_or_overlap(self):
+        for delay in (0,1,3):
+            for transition in ("history_gap","overlap"):
+                with self.subTest(delay=delay,transition=transition):
+                    w = World()
+                    try:
+                        n = w.native
+                        n.checked_readbacks()
+                        n.pending_delay = n.start_delay = n.transfer_delay = delay
+                        n.host_delay = 2*delay
+                        setattr(n,transition,delay)
+                        w.ctl("open","30")
+                        for _ in range(30):
+                            if n.released:
+                                break
+                            w.second()
+                        self.assertEqual(n.released,1)
+                        F = w.last()["release_at"]
+                        if delay:
+                            for status in (1,5,2,2):
+                                for _ in range(delay):
+                                    self.assertEqual((n.row["JobStatus"],w.last()["state"],w.last().get("start"),
+                                                      w.last().get("lease"),w.starts),(status,"MATCHING",None,None,[]))
+                                    if status==2:
+                                        self.assertNotIn("RemoteHost",n.row)
+                                    w.second()
+                        r = w.until("EXECUTING")
+                        self.assertEqual((r["start"],len(w.starts)),(F+2*delay,1))
+                        w.ctl("close")
+                        for _ in range(80):
+                            if n.transfer_at is not None:
+                                break
+                            w.second()
+                        self.assertIsNotNone(n.transfer_at)
+                        for _ in range(delay):
+                            self.assertEqual((n.row["JobStatus"],w.last()["state"],n.history),(6,"DRAINING",None))
+                            w.second()
+                        for _ in range(delay):
+                            self.assertEqual((n.row is not None,n.history is not None,w.last()["state"],
+                                              w.last().get("history"),w.log),
+                                             (transition=="overlap",transition=="overlap","DRAINING",None,[]))
+                            w.second()
+                        r = w.until("RELEASED")
+                        self.assertEqual((r["release"]["outcome"],r["history"]["starts"],w.log,n.history["JobStatus"]),
+                                         ("OK",1,["hold-restored"],4))
+                    finally:
+                        w.close()
+
+    def test_zero_starts_at_cutoff_is_returned_without_a_claim(self):
+        w,n=self.w,self.w.native
+        n.checked_readbacks()
+        n.start_delay=1000
+        def before_release(*args):
+            n.cold_at=w.now+48
+        self.released(w,before_release)
+        n.row.pop("NumJobStarts")
+        w.second(43)
+        self.assertEqual((w.last()["state"],w.last().get("start"),w.starts),("MATCHING",None,[]))
+        w.second(3)
+        self.assertEqual((w.last()["state"],n.row["JobStatus"],n.history,w.log),("DRAINING",2,None,[]))
+        r=w.until("RELEASED")
+        self.assertEqual((r["release"]["outcome"],r["history"]["starts"],n.history["JobStatus"],
+                          r.get("lease"),w.starts,w.log),("EXPIRED",0,3,None,[],["hold-restored"]))
+        self.assertEqual(next(e["at"] for e in r["events"] if e["state"]=="DRAINING"),r["release_at"]+45)
+
+    def test_repeat_start_or_foreign_row_is_refused_with_only_native_state(self):
+        for changed in (dict(NumJobStarts=2),dict(RemoteHost=SLOTS["nodeb"].replace("slot3","slot2")),
+                        {CONSTANTS["NAMESPACE_UPPER"]+"ContractSHA256": "0"*64}):
+            with self.subTest(changed=changed):
+                w=World()
+                try:
+                    n=w.native
+                    n.checked_readbacks()
+                    n.start_delay=1000
+                    def fail():
+                        n.row.update(changed, UnusedText="diagnostic must omit this", MyAddress="<127.0.0.1:1234>")
+                    r=self.released(w,fail,state="RECONCILE")
+                    self.assertEqual((r.get("start"),r.get("lease"),w.starts),(None,None,[]))
+                    self.assertEqual(r["native_readback"],dict(JobStatus=2,NumJobStarts=n.row["NumJobStarts"],
+                                     NumShadowStarts=1,RemoteHost=n.row["RemoteHost"],LastRemoteHost=None,
+                                     JobCurrentStartDate=n.row["JobCurrentStartDate"]))
+                finally:
+                    w.close()
+
+    def test_opening_rereads_after_closing_with_measured_latencies(self):
+        for factor in (1,1.5,4):
+            with self.subTest(factor=factor):
+                w=World()
+                try:
+                    n=w.native
+                    n.checked_readbacks()
+                    n.close_ms,n.owner_ms,n.lookup_ms=(int(factor*ms) for ms in (4000,1900,50))
+                    w.ctl("open","30")
+                    if factor<4:
+                        r=w.until("EXECUTING")
+                        timing=r["native_timing"]
+                        self.assertEqual(timing["check_owner"]["first_ok"]["ms"],n.owner_ms)
+                        self.assertLess(r["lease"]["claimed_at"],r["start"]+15)
+                        self.assertGreaterEqual(timing["check_owner"]["first_ok"]["at"],
+                                                timing["close"]["first_ok"]["at"]+n.close_ms//1000)
+                        w.ctl("close")
+                        r=w.until("RELEASED")
+                        self.assertEqual(r["release"]["outcome"],"OK")
+                    else:
+                        r=w.until("RELEASED")
+                        timing=r["native_timing"]
+                        self.assertEqual((r["release"]["outcome"],w.starts),("EMPTY",[]))
+                        self.assertNotIn("authorize",timing)
+                    self.assertEqual(timing["close"]["first_ok"]["ms"],n.close_ms)
+                    self.assertEqual(timing["lookup"]["first_ok"]["ms"],n.lookup_ms)
+                finally:
+                    w.close()
+
+    def test_owner_awareness_can_lag_or_expire_without_a_claim(self):
+        for owner_delay in (2,4,45):
+            with self.subTest(owner_delay=owner_delay):
+                w=World()
+                try:
+                    w.native.checked_readbacks()
+                    w.native.owner_delay_ms=1000*owner_delay
+                    w.ctl("open","30")
+                    if owner_delay<15:
+                        r=w.until("EXECUTING")
+                        self.assertEqual(r["lease"]["claimed_at"],r["start"]+owner_delay)
+                        w.ctl("close")
+                        out="OK"
+                    else:
+                        out="EMPTY"
+                    r=w.until("RELEASED")
+                    self.assertEqual(r["release"]["outcome"],out)
+                    self.assertIn("wait",r["native_timing"]["check_owner"])
+                    if out=="EMPTY":
+                        self.assertEqual((r.get("lease"),w.starts), (None,[]))
+                finally:
+                    w.close()
+
+    def test_permit_and_refresh_refusals_are_retried_with_fresh_proofs(self):
+        for op in ("permit","refresh"):
+            for seconds in (1,3,None):
+                with self.subTest(op=op,seconds=seconds):
+                    w=World()
+                    try:
+                        n=w.native
+                        n.checked_readbacks()
+                        if op=="refresh":
+                            w.ctl("open","30")
+                            w.until("EXECUTING")
+                            w.working=1
+                        first=[]
+                        def refuse():
+                            if not first:
+                                first.append(w.now)
+                            return seconds is None or w.now-first[0]<seconds
+                        n.denied[op]=refuse
+                        if op=="permit":
+                            w.ctl("open","30")
+                        if seconds is not None:
+                            w.until("EXECUTING")
+                            w.second(10)
+                            proof=w.last()["native_timing"][op]
+                            self.assertIn("wait",proof)
+                            self.assertGreater(proof["ok"]["at"],proof["first_wait"]["at"])
+                            w.working=0
+                            w.ctl("close")
+                        r=w.until("RELEASED",most=110)
+                        outcome="OK" if seconds is not None else ("CLAIMED_NO_START" if op=="permit" else "DISCONNECTED")
+                        self.assertEqual((r["release"]["outcome"],w.log[-1],w.unit.identity),(outcome,"hold-restored",None))
+                        self.assertGreaterEqual(len(n.denials),seconds or 1)
+                    finally:
+                        w.close()
+
+    def test_stale_permit_retries_until_the_claimed_start_deadline(self):
+        for stays_stale in (False,True):
+            with self.subTest(stays_stale=stays_stale):
+                w=World()
+                try:
+                    w.native.checked_readbacks()
+                    wire=w.wire
+                    permits=[]
+                    def reply(op,raw):
+                        if op!="permit":
+                            return wire(op,raw)
+                        if stays_stale or not permits:
+                            raw_reply=encode(dict(decode(raw),code="STALE",body=dict(state=None,retry_at=None)))
+                        else:
+                            raw_reply=wire(op,raw)
+                        permits.append((w.now,decode(raw_reply)["code"]))
+                        return raw_reply
+                    with mock.patch.object(w,"wire",reply):
+                        w.ctl("open","30")
+                        w.until("CLAIMED")
+                        first=w.now
+                        self.assertEqual(permits,[(first,"STALE")])
+                        if stays_stale:
+                            r=w.until("RELEASED")
+                            drain=next(event for event in r["events"] if event["state"]=="DRAINING")
+                            self.assertEqual((r["release"]["outcome"],drain["at"],w.starts),
+                                             ("CLAIMED_NO_START",r["start"]+30,[]))
+                            self.assertEqual(permits[-1],(r["start"]+29,"STALE"))
+                        else:
+                            w.until("EXECUTING")
+                            self.assertEqual(permits,[(first,"STALE"),(first+1,"OK")])
+                            w.ctl("close")
+                            r=w.until("RELEASED")
+                            self.assertEqual((r["release"]["outcome"],len(w.starts)),("OK",1))
+                        self.assertEqual((w.native.released,w.log,w.unit.identity),(1,["hold-restored"],None))
+                finally:
+                    w.close()
+
+    def test_site_free_waits_for_slot_idle_before_removing_hold(self):
+        for seconds in (1,3):
+            with self.subTest(seconds=seconds):
+                w=World()
+                try:
+                    n=w.native
+                    n.checked_readbacks()
+                    w.ctl("open","30")
+                    w.until("EXECUTING")
+                    w.ctl("close")
+                    # The actual NodeB endpoint sees a busy slot after queue transfer and history.
+                    n.idle_at=w.now+100
+                    for _ in range(40):
+                        if n.denials:
+                            break
+                        w.second()
+                    self.assertEqual(n.denials,[("free",w.now)])
+                    n.idle_at=w.now+seconds
+                    for _ in range(seconds):
+                        self.assertEqual((w.last()["state"],w.last().get("site_release"),w.log),("DRAINING",None,[]))
+                        w.second()
+                    self.assertEqual((w.last()["state"],w.log),("RELEASED",["hold-restored"]))
+                finally:
+                    w.close()
+
+    def test_site_free_at_return_deadline_keeps_the_original_hold_if_slot_is_busy(self):
+        w,n=self.w,self.w.native
+        n.checked_readbacks()
+        r=self.opened()
+        deadline=r["contract"]["return_by"]
+        n.idle_at=deadline+1
+        w.ctl("close")
+        for _ in range(40):
+            if n.denials:
+                break
+            w.second()
+        self.assertEqual(w.last()["state"],"DRAINING")
+        w.now=deadline-1
+        w.second()
+        r=w.last()
+        self.assertEqual((r["state"],r["alarm"],r.get("site_release"),w.log),("RECONCILE","late return",None,[]))
+
+    def test_close_order_written_while_mac_still_claimed_is_delivered(self):
+        w=self.w
+        w.native.checked_readbacks()
+        w.ctl("open","30")
+        w.until("CLAIMED")
+        w.second(driver=False)                                  # site consumed, the Mac has not read it
+        self.assertEqual((w.last()["state"],w.unit.state),("CLAIMED","RUNNING"))
+        w.ctl("close")
+        r=w.until("RELEASED")
+        self.assertEqual((r["release"]["outcome"],self.result()["close"]["reason"]),("OK","OWNER"))
+        self.returned()
+
+    def test_executing_seat_recovers_from_partial_scheduler_rows(self):
+        w,n=self.w,self.w.native
+        n.checked_readbacks()
+        r=self.opened()
+        w.working=1
+        for change in (dict(NumJobStarts=0),dict(RemoteHost=None),dict(JobStatus=1,RemoteHost=None),
+                       dict(JobStatus=5,RemoteHost=None),dict(JobStatus=6)):
+            with self.subTest(change=change):
+                before=w.last()["last_owner"]
+                lookup=n.lookup
+                def partial(c):
+                    obs=lookup(c)
+                    return dict(obs,row={**projection(obs["row"]),**projection(change)})
+                with mock.patch.object(n,"lookup",partial):
+                    w.second(3)
+                    self.assertEqual((w.last()["state"],w.last()["last_owner"],w.starts,w.log),
+                                     ("EXECUTING",before,[r["key"]["allocation_id"]],[]))
+                w.second()
+                self.assertGreater(w.last()["last_owner"],before)
+        w.working=0
+        w.ctl("close")
+        self.assertEqual(w.until("RELEASED")["release"]["outcome"],"OK")
+        self.returned()
 
     def test_open_by_hand_idle_return_and_no_second_seat(self):
         w = self.w

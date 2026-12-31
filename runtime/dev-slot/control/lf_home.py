@@ -10,8 +10,11 @@ from lf_custody import Custody
 
 class Live:
     """Only the two pure generation methods are shared with the offline renderer."""
-    program=Parallel.program
     submit_gate=Parallel.submit_gate
+
+    def program(self,c,peers=()):
+        from lf_resident import readback_program
+        return readback_program(Parallel.program(self,c,peers))
 
     def __init__(self,issue):
         import long_policy,long_native

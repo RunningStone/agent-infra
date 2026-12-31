@@ -4,7 +4,7 @@ import subprocess
 
 from lf_protocol import (GEN,SHA,GID,Wait,key,fields,projection,need,digest,same,native_ad,isint,
                          valid,check_lease,verify_native)
-from lf_parallel import peer_record,NATIVE_LEASE
+from lf_parallel import native_attempt,native_checked,native_state,peer_record,NATIVE_LEASE
 from lf_resident import queue
 from lf_wait_v1 import public_grant,stamp,check_terminal
 
@@ -15,8 +15,15 @@ def cold(c,r,row):
     need(valid(gid,GID) and fields(row,dict(projection(native_ad(c)),procid=0,
          clusterid=int(GID.fullmatch(gid)[1]),jobleaseduration=NATIVE_LEASE))
          and same(row.get("numjobstarts",0),0) and not row.get("remotehost")
-         and not row.get("lastremotehost") and not row.get("jobcurrentstartdate")
          and (not stored or gid==stored["GlobalJobId"]),"not this cold ticket")
+    F=r.get("release_at")
+    _,_,T,_=native_state(row,c["slot"])
+    if F is None:
+        need(not row.get("lastremotehost") and T is None and same(row.get("numshadowstarts",0),0),
+             "cold ticket has a prior match")
+    else:
+        need(stored is not None and (T is None or isint(T,F,F+44)) and
+             isint(row.get("numshadowstarts",0),0,1),"other match before execution")
     if r.get("send_reply"):
         need(r["send_reply"]["job"]==str(row["clusterid"])+".0","different cold submit reply")
     return gid
@@ -121,12 +128,23 @@ class Custody:
             if not live:
                 return
             current,=live
-            need(cold(c,r,current)==gid and current["jobstatus"] in (1,5),"changed cold ticket")
+            with native_checked(current):
+                if r.get("held"):
+                    native_attempt(c,r["held"],current,r.get("release_at"),self.now())
+                if current["jobstatus"] not in (1,5) or current.get("remotehost") or not same(current.get("numjobstarts",0),0):
+                    raise Wait("cold removal precondition changed")
+                need(cold(c,r,current)==gid,"changed cold ticket")
             from long_policy import pred
             condition=pred(dict(native_ad(c),ClusterId=row["clusterid"],GlobalJobId=gid,ProcId=0,
                                 JobLeaseDuration=NATIVE_LEASE,JobStatus=current["jobstatus"]))
             condition+=" && (isUndefined(NumJobStarts) || NumJobStarts =?= 0)"
-            condition+=" && isUndefined(RemoteHost) && isUndefined(LastRemoteHost)"
+            for name in ("RemoteHost","LastRemoteHost","JobCurrentStartDate","NumShadowStarts"):
+                # A failed initial match can leave attributes behind even with zero execution starts.
+                field=name.lower()
+                if current.get(field) is None:
+                    condition+=" && isUndefined("+name+")"
+                else:
+                    condition+=" && ("+name+" =?= "+json.dumps(current[field])+")"
             intent=dict(key=key(c),job=gid,where=digest(condition),order=self.i.pin["order_sha256"])
             with self.gates.transaction() as db:
                 removals=db.setdefault("cold_remove",{})
@@ -144,8 +162,16 @@ class Custody:
              "unverified exit")
         # A complete native lookup plus the local site receipt is followed by S.free under site.lock.
         # Site returns a separate release digest only once its unit, transfer and cgroup are gone.
-        need(not any(x.get("globaljobid")==job or x.get("cirunid")==c["allocation_id"]
-                     for x in queue(self.sup)),"native row remains")
+        pending=[x for x in queue(self.sup) if x.get("globaljobid")==job or x.get("cirunid")==c["allocation_id"]]
+        need(len(pending)<=1,"multiple native rows remain")
+        if pending:
+            with native_checked(pending[0]):
+                need(job is not None and pending[0]["globaljobid"]==job,"other native row remains")
+                if r.get("held"):
+                    native_attempt(c,r["held"],pending[0],r.get("release_at"),self.now(),r.get("start"))
+                else:
+                    cold(c,r,pending[0])
+                raise Wait("same native row remains during retirement")
         return dict(key=key(c),job=job,starts=starts,ended_at=ended,manifest_sha256=e["manifest_sha256"],
                     history_sha256=sha,transfer_done=True,idle=True,native_ok=ok,accepted=ok,
                     retention_id="lf-"+digest([key(c),e["manifest_sha256"]]))
@@ -187,8 +213,11 @@ class Custody:
         if not same(lease,r["lease"]):
             need(lease["lease_until"]>=r["lease"]["lease_until"],"older lease")
             raise settling("same lease just advanced")
-        native,=[x for x in queue(self.sup) if x["globaljobid"]==evidence["job"]]
-        ref=peer_record(c,r["held"],native,r["release_at"])
+        matching=[x for x in queue(self.sup) if x["globaljobid"]==evidence["job"] or x.get("cirunid")==c["allocation_id"]]
+        need(len(matching)<=1,"duplicate developer rows")
+        if not matching:
+            raise settling("waiting for developer queue or history")
+        ref=peer_record(c,r["held"],matching[0],r["release_at"],r["start"])
         return dict(ref,lease=lease,handle=r["handle"],carry_authorized=True,approved=True,stable=True,
                     phase="EXECUTING",identity_proven=True,consumed=True,transfer=False,gate_closed=True,
                     observed_at=evidence["observed_at"],watch_until=evidence["watch_until"],hard_until=c["hard_until"])

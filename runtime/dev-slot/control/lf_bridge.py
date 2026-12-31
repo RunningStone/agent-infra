@@ -15,7 +15,7 @@ class GateBridge:
                      "approved_peers","cold_cancel_approved","never_started_history","remove_cold_once",
                      "verify_history"):
             setattr(self,name,getattr(permit,name))
-        for name in ("arm_status","revision","host_sample","owner_verified"):
+        for name in ("arm_status","revision","host_sample"):
             setattr(self,name,getattr(site,name))
 
     def queue_lock(self):
@@ -194,6 +194,12 @@ class GateBridge:
         self.site.seal_matcher(c,running,cold)
         need(self.site.verify_all_gates(c,cold) is True,"gate close not confirmed")
 
+    def owner_verified(self,c,running):
+        if self.site.owner_verified(c,running) is True:
+            return True
+        need(self.site.verify_all_gates(c,self.matcher_image(c)) is True,"owner matcher changed")
+        raise Wait("waiting for confirmed @@REMOTE_NODE@@ owner")
+
 
 class QueueImage:
     """Original inventory including both sites and every role. One query per proof, no hidden rows."""
@@ -235,8 +241,8 @@ class Monitor:
             started=self.mono()
             try:
                 cur=self.c.tick(run)
-                steady=cur["state"]=="EXECUTING" and cur.get("last_owner") is not None
-                interval=10 if steady and self.c.now()-cur["last_owner"]<10 else 1
+                renewed=cur["state"]=="EXECUTING" and cur.get("last_owner")!=r.get("last_owner")
+                interval=10 if renewed else 1
                 if cur.get("site_release") and cur.get("alarm")=="late application delivery":
                     interval=30
                 occupied |= ("send_intent" in cur and cur["state"] not in ("REJECTED","RELEASED")

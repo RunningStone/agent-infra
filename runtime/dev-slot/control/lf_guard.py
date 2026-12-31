@@ -4,6 +4,7 @@ import os
 import re
 
 from lf_protocol import LONG,SHORT,RUN,NODEB_POOL,nodeb_cores,nodeb_threads,GEN,SLOTS,MIB,SHA,fields,same,digest,need,isint,valid,Wait,projection,key,native_ad
+from lf_parallel import native_checked
 from lf_resident import queue,retired
 from lf_home_files import SITE,LIMITS
 
@@ -24,8 +25,11 @@ def priority(rows,c=None,waits=lambda row:False):
     for item in rows:
         row=projection(item)
         if c and row.get("cirunid")==c["allocation_id"]:
-            need(not seen and fields(row,projection(native_ad(c))) and row["jobstatus"]==5 and
-                 row.get("holdreasoncode")==15 and same(row.get("numjobstarts",0),0),"different native owner")
+            with native_checked(row):
+                need(not seen and fields(row,dict(projection(native_ad(c)),jobstatus=5,holdreasoncode=15))
+                     and same(row.get("numjobstarts",0),0) and not any(
+                         row.get(k) for k in ("remotehost","lastremotehost","jobcurrentstartdate")),
+                     "different native owner")
             seen=True
             continue
         slot=slots.get(row.get("ciworkload"))

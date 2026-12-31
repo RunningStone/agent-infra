@@ -2,8 +2,8 @@
 from contextvars import ContextVar
 from contextlib import contextmanager
 from lf_protocol import (fields, same, digest, need, isint, valid, exact, projection,
-                         check_lease, verify_native, SHA, GID, SLOTS)
-from lf_parallel import peer_record
+                         check_lease, verify_native, SHA, GID, SLOTS, Wait)
+from lf_parallel import native_state, peer_record
 from lf_resident import retired, settling
 
 PHASES=frozenset(("observe","short","long","own","anchor","before","after"))
@@ -101,8 +101,8 @@ class ControlProvider:
                 continue
             if "send_intent" not in r or retired(r):
                 continue
-            if r["state"]=="DRAINING":
-                raise settling("matching native history outstanding")
+            if r["state"] in ("ARMED","HELD","MATCHING","RUNNING","CLAIMED","DRAINING"):
+                raise settling("same developer ticket is opening or returning")
             need(r["state"]=="EXECUTING" and not r.get("cancel") and not r.get("exit")
                  and not r.get("history"),"developer issuance or retirement in progress")
             refs.append(self.ref(r))
@@ -130,7 +130,10 @@ class ControlProvider:
         r=self.c.store.snapshot()["allocations"][ref.run]
         c=r["contract"]
         need(self.ref(r)==ref and r["state"]=="EXECUTING" and not r.get("cancel"),"changed allocation")
-        native=peer_record(c,r["held"],row,r["release_at"])
+        try:
+            native=peer_record(c,r["held"],row,r["release_at"],r["start"])
+        except Wait as exc:
+            raise settling("waiting for a stable developer row") from exc
         need(native["T"]==r["start"] and fields(native,ref_scope(ref)) and
              fields(projection(row),ref.signature),"peer identity")
         trusted=self.evidence(r)
@@ -179,11 +182,17 @@ class ControlProvider:
             need(fields(mine,held) and not mine.get("remotehost") and held["globaljobid"] not in jobs,
                  "changed long preflight during shadow mapping")
             queue=[r for r in queue if r is not mine]
-        need(len(queue)==len(jobs) and {r["globaljobid"] for r in queue}==set(jobs),"unexpected queue at long issue")
+        seen={r["globaljobid"] for r in queue}
+        need(len(queue)==len(seen) and seen<=set(jobs),"unexpected queue at long issue")
         for r in queue:
             ref=jobs[r["globaljobid"]]
-            need(fields(r,dict(jobstatus=2,numjobstarts=1,cirunid=ref.run,remotehost=ref.slot)),
-                 "other job in Shadow view")
+            need(fields(r,dict(cirunid=ref.run)),"other job in Shadow view")
+            status,starts,_,host=native_state(r,ref.slot)
+            if status in (1,4,5,6) or (status==2 and (starts==0 or not host)):
+                raise settling("developer Shadow is changing")
+            need(status==2,"unstable developer Shadow")
+        if seen!=set(jobs):
+            raise settling("waiting for developer queue and Shadow")
         seen=set()
         pids=set()
         for shadow in view["shadows"]:
@@ -194,5 +203,6 @@ class ControlProvider:
                  pid not in pids and valid(job,GID) and job in jobs and job not in seen,"ambiguous Shadow")
             pids.add(pid)
             seen.add(job)
-        need(seen==set(jobs),"missing mapped Shadow")
+        if seen!=set(jobs):
+            raise settling("waiting for mapped developer Shadow")
         return True

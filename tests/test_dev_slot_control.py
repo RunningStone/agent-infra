@@ -16,7 +16,7 @@ import lf_home_files as home
 import lf_driver as driver
 from lf_protocol import GEN, Refused, Wait, key, encode, decode
 from lf_store import Store
-from lf_control_v1 import Control, initial
+from lf_control_v1 import Control, call, initial
 from lf_guard import priority
 from lf_channel import Station
 from lf_policy import ep_gate
@@ -87,6 +87,18 @@ class Home(unittest.TestCase):
         station.call=lambda *args: (_ for _ in ()).throw(TimeoutError())
         with self.assertRaises(TimeoutError):
             station.seal_matcher(self.c,None,ep_gate())
+
+    def test_retryable_site_denial_keeps_explicit_refusals_and_binding_errors(self):
+        for op in ("permit","refresh","free"):
+            generic=dict(state=None,retry_at=None)
+            for code in ("DENIED","STALE","BUSY"):
+                with self.subTest(op=op,code=code), self.assertRaises(Wait):
+                    call(lambda req:dict(req,code=code,body=generic),op,key(self.c),{},1)
+            for code,body in (("CONFLICT",generic),("DENIED",{"why":"other execution"})):
+                with self.subTest(op=op,code=code), self.assertRaises(Refused):
+                    call(lambda req:dict(req,code=code,body=body),op,key(self.c),{},1)
+            with self.assertRaisesRegex(Refused,"crossed response"):
+                call(lambda req:dict(req,code="DENIED",body=generic,key={}),op,key(self.c),{},1)
 
     def test_no_trial_overlap_or_undo_during_use(self):
         priority([])
