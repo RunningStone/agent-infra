@@ -59,7 +59,7 @@ def encoded(obj):
 
 def owned_dir(path, mode):
     info=path.lstat()
-    check(path.resolve(strict=True)==path and stat.S_ISDIR(info.st_mode) and info.st_uid==501
+    check(path.resolve(strict=True)==path and stat.S_ISDIR(info.st_mode) and info.st_uid==int("@@MAC_OPERATOR_UID@@")
           and stat.S_IMODE(info.st_mode)==mode, "private directory identity")
 
 
@@ -67,7 +67,7 @@ def private_json(path):
     fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as f:
         s=os.fstat(f.fileno())
-        check(stat.S_ISREG(s.st_mode) and s.st_uid==501 and stat.S_IMODE(s.st_mode)==0o400
+        check(stat.S_ISREG(s.st_mode) and s.st_uid==int("@@MAC_OPERATOR_UID@@") and stat.S_IMODE(s.st_mode)==0o400
               and s.st_nlink==1 and 0<s.st_size<=4096, "protected control record")
         raw=f.read(4097)
     check(len(raw)==s.st_size,"control record size changed")
@@ -149,7 +149,7 @@ def bounded_command(args, env, timeout, guard):
 
 class Broker:
     def __init__(self, profile):
-        check(os.uname().sysname=="Linux" and os.uname().machine=="aarch64" and os.getuid()==os.geteuid()==501,
+        check(os.uname().sysname=="Linux" and os.uname().machine=="aarch64" and os.getuid()==os.geteuid()==int("@@MAC_OPERATOR_UID@@"),
               "trusted Colima guest account required")
         self.root=profile.parent
         owned_dir(self.root,0o700)

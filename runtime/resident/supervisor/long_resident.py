@@ -36,7 +36,7 @@ VOLUMES = {"/home/submituser":"@@COMPOSE_PROJECT@@_jobs",
 OLD = {"@@OLD_CONTAINER_1@@",
        "@@OLD_CONTAINER_2@@"}
 HEX = re.compile("[0-9a-f]{64}")
-UID = 501
+UID = int("@@MAC_OPERATOR_UID@@")
 BATCH = "@@RESIDENT_BATCH_ID@@"
 LOCK = "queue-mutation.lock"
 POLICY_KEYS = set("generation change_ref cm_id submit_id schedd_address_sha256 cm_conf_sha256 "

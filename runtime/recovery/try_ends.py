@@ -78,7 +78,7 @@ def broker(site, kind, pid=4242, lease_was=-5, code_ok=True, exit_="1", look=Fal
     put(r/"state/spent.json", dict(global_job_id="@@BROKER_RELEASE_JOB_ID@@")) if site == "mac" else None; put(r/("state/result.json" if site == "mac" else "runs/@@REMOTE_PRIOR_RUN@@/result.json"), {})
     sock = r/state/"ep-bridge/request.sock"; sock.write_text("old"); lease = int(time.time())+2900; unit, log = dict(state=kind, pid=pid if kind == "active" else 0), []
     head, body, lines = m["broker_text"](site, "b500009", lease, "e"*64, 4242, sha(code) if code_ok else "0"*64, [int(time.time())+lease_was] if ours else [], look, rebind)
-    one = re.findall(place, body); assert len(one) == 1; body = body.replace(one[0], repr(str(r))).replace('"nodeb": (1010,', '"nodeb": (%d,' % UID)
+    one = re.findall(place, body); assert len(one) == 1; body = body.replace(one[0], repr(str(r))).replace('"nodeb": (@@REMOTE_OPERATOR_UID@@,', '"nodeb": (%d,' % UID)
     space = {"__name__": "stand-in"}; keep = sys.argv; exec(compile(head+body, "sent", "exec"), space); argv = sys.argv
     line = "{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -IBS %s serve %s ; }" % (r/program, r/state/"profile.json"); real = space["command"]
     def command(*a):

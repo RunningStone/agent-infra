@@ -33,7 +33,7 @@ def operator():
 
 class Watch:
     def __init__(self, run):
-        need(RUN.fullmatch(run) and os.getuid() == 1010, "exact A2 monitor identity")
+        need(RUN.fullmatch(run) and os.getuid() == int("@@REMOTE_OPERATOR_UID@@"), "exact A2 monitor identity")
         self.run, self.unit = run, run + ".service"
         self.where, self.stage = RECEIPT_PARENT/run, ROOT/"stages"/run
         self.grant = decode(pinned(self.where/"admission.json", 65536))

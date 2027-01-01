@@ -1,7 +1,8 @@
 """NODEB 共用预约表：读原入口的登记，重算，和手写的那份不打架。登记样式取自现场文件，数值是编的。"""
-from tests.runtime_fixture import RUNTIME
+from tests.runtime_fixture import CONSTANTS, RUNTIME
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -151,14 +152,49 @@ class Original(Folder):
 
     def test_a_unit_that_is_gone_or_another(self):
         bound = self.unit()
+        other = self.unit(name="b.service")
         for change in (dict(cgroup_inode=1), dict(control_group="/user/b.service"), dict(control_group="/../x"), dict(cgroup_dev=None)):
             with self.subTest(change):
                 self.put(**{**self.RUNS, **bound, **change})
+                self.unclear("a.json")
                 with self.assertRaisesRegex(entrance.Unclear, "a.json"):
-                    self.read.claims(self.NOW)
-        self.put(**self.RUNS, **self.unit(populated=0))
-        with self.assertRaisesRegex(entrance.Unclear, "gone"):
-            self.read.claims(self.NOW)
+                    self.read.heavy(self.NOW, 10 * GIB)
+        shutil.rmtree(self.top / "cgroup/user/b.service")
+        for kind, row in (("missing_dir", {**self.RUNS, **other}),
+                          ("unpopulated", {**self.RUNS, **self.unit(anon=4 * GIB, populated=0)})):
+            with self.subTest(kind):
+                self.put(**row)
+                if kind == "unpopulated":
+                    (self.top / "cgroup/user/a.service/memory.stat").write_text("bad\n")
+                claims = self.read.claims(self.NOW)
+                self.assertEqual(claims, [dict(name="a", threads={5, 17}, memory=10 * GIB, used=0, disk_mib=None, closing=True)])
+                self.assertEqual(self.held(), [5, 17])
+                self.assertEqual(self.read.heavy(self.NOW, 10 * GIB), ["a"])
+
+    def test_closing_mid_read_and_swapped_mid_read(self):
+        group, real_read = self.top / "cgroup/user/a.service", Path.read_text
+
+        for trigger, action in (("cgroup.events", "vanish"), ("memory.stat", "vanish"), ("cgroup.events", "swap"), ("memory.stat", "swap")):
+            with self.subTest(trigger=trigger, action=action):
+                self.put(**self.RUNS, **self.unit())
+                triggered = False
+
+                def hooked(path, *args, **kwargs):
+                    nonlocal triggered
+                    if path == group / trigger and not triggered:
+                        triggered = True
+                        shutil.rmtree(group)
+                        if action == "swap":
+                            group.mkdir(parents=True)
+                    return real_read(path, *args, **kwargs)
+
+                with patch.object(Path, "read_text", hooked):
+                    if action == "vanish":
+                        claims = self.read.claims(self.NOW)
+                        self.assertEqual(claims, [dict(name="a", threads={5, 17}, memory=10 * GIB, used=0, disk_mib=None, closing=True)])
+                    else:
+                        with self.assertRaisesRegex(entrance.Unclear, "unit is gone or is another one"):
+                            self.read.claims(self.NOW)
 
 
 class Refresh(Folder):
@@ -200,7 +236,7 @@ class Refresh(Folder):
 
     def process(self, number, group):
         """一个活着的进程，它在哪个 cgroup 里。"""
-        self.save(self.top / "proc" / str(number) / "cgroup", f"0::/user.slice/user-1010.slice/{group}\n".encode())
+        self.save(self.top / "proc" / str(number) / "cgroup", f"0::/user.slice/user-{CONSTANTS['REMOTE_OPERATOR_UID']}.slice/{group}\n".encode())
 
     def save(self, path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,6 +494,44 @@ class Refresh(Folder):
         self.by_hand()
         (self.site / "site.json").chmod(0o644)
         self.refused("protected file")
+
+    def test_closing_reserves_full_peak_persists_since_and_clears_on_release(self):
+        first_at = self.now
+        self.put("a", **self.RUNS, **self.unit(anon=4 * GIB, shmem=0, kernel=0, slab=0, populated=0), disk_mib=1024)
+        said = bookings.refresh()
+        row = self.table()
+        self.assertEqual((said["state"], said["closing"]), ("written", {"a": first_at}))
+        self.assertEqual((row["unrealized_memory"], row["unrealized_root"], row["unrealized_cores"]), (10 * GIB, 1024 << 20, 1))
+        self.assertEqual(resources_booked(self.now), row)
+        self.assertIn("等销账：a，从 2026-12-29 20:00:00 UTC 起", said["remarks"])
+        self.assertEqual(bookings.closing_since(), {"a": first_at})
+
+        # Within EVERY (180s), kept response still reports persisted closing state.
+        self.now += 60
+        kept = bookings.refresh()
+        self.assertEqual((kept["state"], kept["closing"]), ("kept", {"a": first_at}))
+
+        # Unit directory disappears completely on later rounds: still closing from first_at across reloads.
+        shutil.rmtree(self.top / "cgroup/user/a.service")
+        self.now += 120
+        said = bookings.refresh()
+        self.assertEqual((said["state"], said["closing"], self.table()["unrealized_memory"]), ("written", {"a": first_at}, 10 * GIB))
+        self.assertIn("等销账：a，从 2026-12-29 20:00:00 UTC 起", bookings.promised(self.now + 60)[2])
+
+        # Once registration is released/removed, closing state clears from disk and memory.
+        (self.d / "a.json").unlink()
+        self.now += 180
+        said = bookings.refresh()
+        self.assertEqual((said["state"], said["closing"], self.table()["unrealized_memory"]), ("written", {}, 0))
+        self.assertFalse(bookings.closing_file().exists())
+
+        # A later registration with the same name starts a fresh closing timer.
+        self.now += 180
+        second_at = self.now
+        self.put("a", **self.RUNS, **self.unit(populated=0))
+        said = bookings.refresh()
+        self.assertEqual(said["closing"], {"a": second_at})
+        self.assertNotEqual(second_at, first_at)
 
 
 def resources_booked(now):

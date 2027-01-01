@@ -43,13 +43,13 @@ def supervisor_binding():
     require(SUPERVISOR_PATH.resolve(strict=True) == SUPERVISOR_PATH, "physical supervisor program path")
     for parent in (PRODUCTION_ROOT, SUPERVISOR_ROOT):
         info = parent.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() == 501
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() == int("@@MAC_OPERATOR_UID@@")
                 and stat.S_IMODE(info.st_mode) == 0o700, "active supervisor directory ownership")
     info = SUPERVISOR_PATH.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid() == 501
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid() == int("@@MAC_OPERATOR_UID@@")
             and stat.S_IMODE(info.st_mode) == 0o400, "approved active supervisor file ownership")
     data = {"root": str(SUPERVISOR_ROOT), "label": SUPERVISOR_LABEL, "sha256": sha(SUPERVISOR_PATH)}
-    service = subprocess.run(["/bin/launchctl", "print", "gui/501/" + SUPERVISOR_LABEL],
+    service = subprocess.run(["/bin/launchctl", "print", "gui/@@MAC_OPERATOR_UID@@/" + SUPERVISOR_LABEL],
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=4)
     require(service.returncode == 0, "active supervisor LaunchAgent unavailable")
     text = service.stdout.decode()
@@ -61,7 +61,7 @@ def supervisor_binding():
             if line.strip().startswith("pid = ")]
     require(len(pids) <= 1 and all(pid.isdecimal() for pid in pids), "active supervisor PID")
     data["pid"] = int(pids[0]) if pids else None
-    old = subprocess.run(["/bin/launchctl", "print", "gui/501/" + LEGACY_SUPERVISOR_LABEL],
+    old = subprocess.run(["/bin/launchctl", "print", "gui/@@MAC_OPERATOR_UID@@/" + LEGACY_SUPERVISOR_LABEL],
                          stdin=subprocess.DEVNULL, capture_output=True, timeout=4)
     require(old.returncode != 0 or not any(line.strip().startswith("pid = ")
                                           for line in old.stdout.decode().splitlines()),
@@ -81,7 +81,7 @@ def bound_supervisor(binding):
 def shared_lock():
     require(QUEUE_MUTATION_LOCK.resolve(strict=True) == QUEUE_MUTATION_LOCK, "original queue lock path")
     info = QUEUE_MUTATION_LOCK.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() == 501
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() == int("@@MAC_OPERATOR_UID@@")
             and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
             "existing shared queue lock ownership")
     return {"path": str(QUEUE_MUTATION_LOCK), "device": info.st_dev, "inode": info.st_ino,

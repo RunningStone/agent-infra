@@ -111,3 +111,31 @@ python3 -BS runtime/dev-slot/smoke/smoke.py <包含 switch、smoke、takt 的目
 ## 占用核对
 
 试点名单以站点登记为准。开位和登记前重新读取常驻 Runner 的内存上限，全额预留。进程退出、控制组不可读或启用了交换空间时，新票等待，原票仍可续租和归还。最后一张票归还落账且控制组已空时，站点清除占用公告，重启后也会补做清理。
+
+## 钩子识别和留痕
+
+钩子按选项规则识别 env、timeout、taskset 等包装程序。`time` 和 `time -p` 保留 shell 计时，显式路径和 `env time` 按外部程序处理。脚本可以用绝对路径，也可以相对于命令的工作目录查找。钩子跟随符号链接，最多检查三层，每份正文最多 256 KiB。
+
+Python 脚本支持直接调用 pytest 或 unittest，以及由 `subprocess` 或 `os.system` 发起的静态命令。传给 shell 或 Python 的 heredoc 和 here-string 也可识别，标准输入、普通重定向和管道照常保留。安装依赖和用 pip 打 wheel 直接跑，`python -m build` 和 `pytest --collect-only` 排队。
+
+命令替换 `$(...)` 可在内部插入前缀。替换中可能混入标准错误时，保留原命令并记原因。反引号、进程替换、`find -exec`、`source` 和 `eval` 里的测试照原样运行，命令名由变量给出时也一样。已带运行器的命令保留原前缀，已经进试跑的进程再次调用运行器时复用当前试跑。
+
+带有 `$'…'`、算术位运算、`case` 或函数声明的命令可能整条原样运行。`command -p`、带变量展开或复杂转义的 `env -S`、`unittest.TextTestRunner` 仍未覆盖，语法检查和 dry-run 也可能排队。
+
+每次钩子至多发一条 `note` 给代理。发现漏改时优先报告 `missed`，并用同步钩子的 `systemMessage` 向用户显示原因。原始说明仅写入席位目录权限 0600 的 `hook-notes.json`。收位回执记录改写、漏改及实际提交数。钩子报告测试但提交为零时，写入 `seat-takt-bypass` 与 `last-test-audit.json`，告警持续一小时。
+
+改过钩子后用 `python3 -B -m runtime.dev-slot.sync-hook --site-dir "$SITE_DIR" --private "$PRIVATE"` 同步三个角色的正文并更新两处摘要。角色由 站点运维另行发布。
+
+离线回放读取 JSONL 或每行一条命令的文本，只把判定写到标准输出。多行 shell 命令可用 `--whole`，本地复现目录可用 `--cwd`。
+
+```sh
+python3 runtime/dev-slot/smoke/replay_hook.py 命令记录.jsonl --cwd 本地工作目录
+```
+
+在支持 cgroup v2 的独立 Linux 测试机上，以下嵌套冒烟使用真实代理、运行器和租约程序，模拟调度器立即发放租约。两层调用应复用同一次试跑。
+
+```sh
+systemd-run --user --scope --unit="devslot-hook-smoke-$$" -p Delegate=yes \
+  -p MemoryMax=2G -p MemorySwapMax=0 -p CPUQuota=200% -p TasksMax=128 \
+  /usr/bin/python3 -B runtime/dev-slot/smoke/hook_nested.py
+```

@@ -11,11 +11,11 @@ import time
 
 GEN = "@@GENERATION@@"
 ROLES = {
-    "mac": (501, "@@NAMESPACE@@-prod-mac-broker-v2", "@@GUEST_HOME@@/@@GUEST_BROKER_DOTDIR@@",
+    "mac": (int("@@MAC_OPERATOR_UID@@"), "@@NAMESPACE@@-prod-mac-broker-v2", "@@GUEST_HOME@@/@@GUEST_BROKER_DOTDIR@@",
             "broker-code/broker.py", "state/profile.json", "state/ep-bridge/request.sock", "5%", "96M",
             "50ms", "100663296", "state/spent.json",
             "@@PIN_MAC_BROKER_LEASE@@"),
-    "nodeb": (1010, "@@NAMESPACE@@-prod-nodeb-broker-v1", "@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb",
+    "nodeb": (int("@@REMOTE_OPERATOR_UID@@"), "@@NAMESPACE@@-prod-nodeb-broker-v1", "@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb",
              "code/broker.py", "profile.json", "ep-bridge/request.sock", "10%", "64M",
              "100ms", "67108864", "runs/@@REMOTE_PRIOR_RUN@@/result.json",
              "@@PIN_NODEB_BROKER_LEASE@@"),

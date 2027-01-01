@@ -46,8 +46,8 @@ EOF
     -v "$home:$home" -v /var/run/docker.sock:/lab/docker.sock "$image" sleep infinity > /dev/null
   lab run -d --name "$name-node-b" --hostname node-b --network "$name" --network-alias node-b --memory 768m --privileged --cgroupns=private \
     --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 "$image" /lib/systemd/systemd > /dev/null
-  tar -C "$here" -cf - stand_in.py trial_platform.py prepare.py steps.py | lab cp - "$name-mac:/lab"
-  lab cp "$here/stand_in.py" "$name-node-b:/lab/stand_in.py"
+  tar --no-xattrs --no-mac-metadata -C "$here" -cf - stand_in.py trial_platform.py prepare.py steps.py | lab cp - "$name-mac:/lab"
+  lab cp "$here/stand_in.py" "$name-nodeb:/lab/stand_in.py"
   lab cp "$3" "$name-mac:/lab/runner"
   lab cp "$4" "$name-mac:/lab/takt.tar.gz"
   # Python 自报 darwin，仓库里只在 Mac 上跑的程序才肯跑；_scproxy 是 macOS 才有的模块
@@ -102,7 +102,7 @@ EOF
       -e "${TRIAL_PREFIX}_DRAIN_TIMEOUT=10s" \
       -e "${TRIAL_PREFIX}_EXECUTE_RUNS=true" -e "${TRIAL_PREFIX}_SCHEDULER_ENABLED=false" -e "${TRIAL_PREFIX}_BOT_WORKERS_ENABLED=false" -e "${TRIAL_OFFLINE_PREFIX}_OFFLINE=1" -e "${TRIAL_OFFLINE_PREFIX}_RELEASE_CHECK=0" "$5" -role all -addr 127.0.0.1:18090 -workspaces /workspaces > /dev/null
     lab exec "$name-mac" mkdir /lab/slot
-    tar -C "$7" -cf - add-mac-slot.sql remove-mac-slot.sql | lab cp - "$name-mac:/lab/slot"
+    tar --no-xattrs --no-mac-metadata -C "$7" -cf - add-mac-slot.sql remove-mac-slot.sql | lab cp - "$name-mac:/lab/slot"
     lab exec "$name-mac" chmod -R a+rX /lab/slot
   fi
   mac python3 -B /lab/prepare.py "$(lab image inspect --format '{{.Id}}' "$image")" ${7:+real}
@@ -125,7 +125,8 @@ EOF
 1stop)
   # 平台用着当 Mac 的那个容器的网络，先删它。-v 连 MySQL 自己的卷一起删
   for one in platform mysql mac node-b; do
-    lab rm -f -v $(lab ps -aq --filter "name=^$name-$one$") > /dev/null
+    containers=$(lab ps -aq --filter "name=^$name-$one$")
+    [ -z "$containers" ] || lab rm -f -v $containers > /dev/null
   done
   lab run --rm -v /home:/lab/users "$image" rm -rf /lab/users/acceptance
   lab network rm "$name" > /dev/null

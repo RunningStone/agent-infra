@@ -48,7 +48,7 @@ def artifact(root, name):
         file = os.open(parts[-1], os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC, dir_fd=fd)
         with os.fdopen(file, "rb") as stream:
             before = os.fstat(stream.fileno())
-            need(stat.S_ISREG(before.st_mode) and before.st_uid == 1010 and before.st_gid == 1011
+            need(stat.S_ISREG(before.st_mode) and before.st_uid == int("@@REMOTE_OPERATOR_UID@@") and before.st_gid == int("@@REMOTE_OPERATOR_GID@@")
                  and before.st_nlink == 1 and not before.st_mode & 0o7022, "exclusive file custody")
             yield stream, before
             after = os.fstat(stream.fileno())

@@ -17,6 +17,8 @@ FOLDER = str(sites.default_site(ROOT).relative_to(ROOT) / "resident")
 FIELDS = {"from", "files", "to", "host", "mode", "dir_mode", "inside", "install", "check"}
 HOMES = sites.current.homes
 PUBLIC = re.compile(r"@@sha256:([0-9a-f]{64})@@")    # 不是私有值的摘要，照抄进文件时去掉这层记号
+SCORE_RERUNS_KEY = sites.current.values.get("SCORE_RERUNS_KEY", "SCORE_RERUNS_SHA")
+DEFAULT_SCORE_RERUNS = sites.current.values.get("DEFAULT_SCORE_RERUNS", "")
 
 
 def survey(files, folders):
@@ -88,12 +90,17 @@ def git(*words):
     return subprocess.run(["git", "-C", str(ROOT), *words], capture_output=True, text=True)
 
 
-def private_values(path):
+def private_values(path, settings=None):
     if not path.is_file():
         raise Refuse(f"没有这份私有文件：{path}")
     if path.is_symlink() or path.stat().st_mode & 0o777 != 0o600:
         raise Refuse(f"私有文件别人也能读。先执行：chmod 600 '{path}'")
     values = read_env(path)
+    if settings is None:
+        settings = sites.current.values
+    key = settings.get("SCORE_RERUNS_KEY", "SCORE_RERUNS_SHA")
+    if settings.get("DEFAULT_SCORE_RERUNS"):
+        values[key] = values.get(key) or settings["DEFAULT_SCORE_RERUNS"]
     empty = sorted(key for key, value in values.items() if not value)
     if empty:
         raise Refuse("私有文件里这几个是空的：" + "、".join(empty))
@@ -110,7 +117,7 @@ class Values(dict):
 
 def site_values(site, private):
     values = Values(sites.variables(site))
-    secrets = private_values(private) if private else {}
+    secrets = private_values(private, values) if private else {}
     repeated = sorted(values.keys() & secrets.keys())
     if repeated:
         raise Refuse("site-vars.env 和私有文件重复：" + "、".join(repeated))

@@ -209,6 +209,61 @@ def admission_gap(order):
 
 
 HEAVY=16384                     # MiB asked for; from here on the external @@EXTERNAL_WORKLOAD@@ line must have agreed in writing
+SHARED_SHORT_MIB=24576
+
+
+def short_exclusive(order):
+    return order["limits"]["memory_mib"] > SHARED_SHORT_MIB
+
+
+def other_runs(run, peers, seat):
+    """Site reservations, including unstarted long tickets, and the original entrance."""
+    from bookings import COMMITMENTS
+    from given_back import cut_short, paper, standing
+    from original_entrance import OriginalEntrance
+
+    assert_locked()
+    now=int(time.time())
+    others={(p["role"],p["run"]) for p in peers}
+    try:
+        for role, base in (("short",SHORT_ROOT),("long",BASE)):
+            if cut_short(base):
+                return None
+            for folder,_ in standing(base, before=True):
+                if (role,folder.name)!=("short",run):
+                    others.add((role,folder.name))
+        # Signed long reservations already name resources. A merely signed short
+        # order chooses its resources at arm time and has no reservation yet.
+        for folder in directory(BASE/"authority/approvals").iterdir():
+            if folder.name.startswith(".") and folder.name.endswith(".new"):
+                continue
+            grant=paper(folder/"long-grant.json","long reservation")[1]
+            need(matches(grant,dict(schema="@@NAMESPACE@@.long-grant/1",run=folder.name))
+                 and bounded(grant["cutoff"],1,2**40),"unreadable long reservation")
+            if now < grant["cutoff"] and not os.path.lexists(BASE/"runs"/folder.name/"terminal.json"):
+                others.add(("long",folder.name))
+        if seat is not None:
+            others.add(("development",seat.run))
+        elif not light_provider().idle_for_exclusive():
+            return None
+        return len(others)+len(OriginalEntrance(COMMITMENTS).claims(now))
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+        return None
+
+
+def exclusive_short_gap():
+    """A short opening owns its exclusivity until the slot is handed back."""
+    from given_back import missing, opened, paper
+
+    try:
+        for folder in directory(SHORT_ROOT/"runs").iterdir():
+            if opened(folder):
+                scope=paper(folder/"armed.json","short opening")[1]["scope"]
+                if short_exclusive(scope) and missing(SHORT_ROOT,folder.name):
+                    return "exclusive-short-in-use"
+    except (OSError,ValueError,KeyError,TypeError):
+        return "short-occupancy-unreadable"
+    return None
 
 
 def cfd_gap(order,until):
@@ -291,6 +346,8 @@ def preview(order,scope,peers,*,armed=None,probed=None,cid=None,phase="check",jo
         rows.append(state["booking"])
     observed,rows=measured(target,rows)
     seat=next((r for r in rows if r.role=="development"),None)
+    if short_exclusive(order) or order.get("workflow")=="@@EXTERNAL_SCORER_STEM@@":
+        observed["other_runs"]=other_runs(order["run"],peers,seat)
     others=[r for r in rows if r is not seat]
     limits=order["limits"]
     opening["unrealized_data"]+=grants["extra_data_mib"]*MIB
@@ -532,4 +589,9 @@ def long_fit(verified,reserve,opening,observed,data,phase,job,changes,legacy,*,s
     if peer:
         legacy.update(peers=peers,share_sha256=seal)
     legacy["gaps"]+=[gap for gap in (admission_gap(o),cfd_gap(o,g["return_by"])) if gap is not None]
+    if not legacy["gaps"]:
+        gap=exclusive_short_gap()
+        if gap:
+            legacy["gaps"].append(gap)
+            return legacy
     return explained()

@@ -15,7 +15,7 @@ import sys
 import time
 
 GEN = "@@GENERATION@@"
-HOST = {"mac": (501, "@@MAC_HOME@@"), "nodeb": (1010, "@@NODEB_HOME@@")}
+HOST = {"mac": (int("@@MAC_OPERATOR_UID@@"), "@@MAC_HOME@@"), "nodeb": (int("@@REMOTE_OPERATOR_UID@@"), "@@NODEB_HOME@@")}
 ROLES = ("gateway", "tls")
 SYSTEMCTL = "/usr/bin/systemctl"
 LAUNCHCTL = "/bin/launchctl"
@@ -117,7 +117,7 @@ class Host:
                 opts = plistlib.load(fp)
             check(opts.get("Label") == label and opts.get("ProgramArguments") == expect
                   and not opts.get("KeepAlive"), "unexpected LaunchAgent identity")
-            service = "gui/501/" + label
+            service = "gui/@@MAC_OPERATOR_UID@@/" + label
             result = command([LAUNCHCTL, "print", service])
             text = result.stdout.decode()
             pattern = r"\n\s*arguments\s*=\s*\{\s*\n(.*?)\n\s*\}"
@@ -142,7 +142,7 @@ class Host:
             if loaded:
                 slot = "argv[]=" + " ".join(expect) + " ;"
                 check(slot in fields.get("ExecStart", "") and fields.get("FragmentPath", "").startswith(
-                    "/run/user/1010/systemd/transient/"), "loaded transient unit identity")
+                    "/run/user/@@REMOTE_OPERATOR_UID@@/systemd/transient/"), "loaded transient unit identity")
                 limits = {key: fields.get(key) for key in NODEB_LIMITS[role]}
                 check(limits == NODEB_LIMITS[role], "production transient unit resource limits")
             else:
@@ -165,7 +165,7 @@ class Host:
         if limits is not None:
             result["resource_limits"] = limits
             if active == "active":
-                expected_group = f"/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@/app.slice/{label}"
+                expected_group = f"/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@/app.slice/{label}"
                 check(fields.get("ControlGroup") == expected_group, "unexpected NODEB cgroup")
                 group = Path("/sys/fs/cgroup" + expected_group)
                 kernel = {name: (group / name).read_text().strip()
@@ -332,7 +332,7 @@ class Host:
             check(not os.path.lexists(self.stop), "transport STOP in force")
             check(int(time.time()) < cut_until, "operator cut window ended")
         if self.site == "mac":
-            command([LAUNCHCTL, "kickstart", "gui/501/" + self.label(role)])
+            command([LAUNCHCTL, "kickstart", "gui/@@MAC_OPERATOR_UID@@/" + self.label(role)])
         elif value["loaded"]:
             command([SYSTEMCTL, "--user", "start", self.label(role)])
         else:

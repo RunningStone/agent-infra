@@ -4,6 +4,7 @@ from tests.runtime_fixture import CONSTANTS, RUNTIME
 import json
 import os
 import runpy
+import shutil
 import sys
 import tempfile
 import threading
@@ -1841,6 +1842,43 @@ class Seat(unittest.TestCase):
         self.w.until("EXECUTING", most=200)
         self.assertEqual(self.places(), [0, 2, 4, 6])           # read again: everything but the registered core
 
+    def test_closing_registration_keeps_its_cores_from_dev_seat(self):
+        import original_entrance
+        self.follows()
+        folder = self.w.root / "commitments"
+        cgroup = self.w.root / "cgroup"
+        unit = cgroup / "user/a.service"
+        unit.mkdir(parents=True)
+        (unit / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+        info = unit.stat()
+        folder.mkdir()
+        (folder / ".admission.lock").touch(mode=0o600)
+        row = folder / "a.json"
+        row.write_text(json.dumps(dict(
+            phase="running", lanes=1, reserved_gib=16, reserved_bytes=16 * GIB,
+            cpus="5,17", assigned_cpus=[5], excluded_siblings=[17],
+            control_group="/user/a.service", cgroup_dev=info.st_dev, cgroup_inode=info.st_ino,
+        )))
+        row.chmod(0o600)
+        self.w.eval = SimpleNamespace(rows=lambda now: ([], dict(memory=0, root=0, data=0, cores=0)), promised=set()), OriginalEntrance(folder), self.w.clock
+        with mock.patch.object(original_entrance, "CGROUPS", cgroup):
+            self.w.ctl("open", "5")
+            self.w.until("EXECUTING", most=200)
+            self.assertEqual(self.places(), [0, 2, 4, 6])
+            shutil.rmtree(unit)
+            self.setUp()
+            self.follows()
+            (self.w.root / "commitments").mkdir()
+            (self.w.root / "commitments/.admission.lock").touch(mode=0o600)
+            r2 = self.w.root / "commitments/a.json"
+            r2.write_text(row.read_text())
+            r2.chmod(0o600)
+            self.w.eval = SimpleNamespace(rows=lambda now: ([], dict(memory=0, root=0, data=0, cores=0)), promised=set()), OriginalEntrance(self.w.root / "commitments"), self.w.clock
+            self.w.busy_cores = {0, 2, 4, 6}                    # leaves only {5,7,8,9}, but 5 is still closing
+            self.w.ctl("open", "5")
+            self.w.second(30)
+            self.assertEqual((self.w.rows(), self.w.units), ({}, 0))
+
     def test_registrations_that_cannot_be_listed_stop_permit_and_enter(self):
         """The seat is booked already. Each of the two last looks at the registrations is spoiled once."""
         for step, reached in enumerate(("BOUND", "PERMITTED"), 1):
@@ -2237,6 +2275,78 @@ class Seat(unittest.TestCase):
         (self.w.root/"home/devslot.py").write_bytes(b"other")
         with self.assertRaises(ValueError):
             law.sealed(self.w.order)
+
+    def test_collect_alerts_on_hook_bypass_preserves_event_across_clean_close_and_checks_schema(self):
+        w = self.w
+        self.opened()
+        run = w.run()
+        io = w.root / "seat/io"
+        (io / "drain-receipt.json").write_text(json.dumps(dict(
+            schema="devslot.drain/1", seat=run, cut=[],
+            hook_routed=2, hook_missed=1, takt_submitted=0,
+            test_route_verdict="warn", finished_at=1798570123,
+        )))
+        (io / "summary.json").write_text(json.dumps(dict(schema="devslot.summary/1", seat=run)))
+        w.unit.state, w.unit.code = "EXITED", 0
+        w.unit.finish = lambda code, receipt=True: None
+        w.ctl("close")
+        r = w.until("RELEASED")
+        self.assertEqual(r["release"]["outcome"], "OK")
+        self.assertTrue(any("seat-takt-bypass" in a for a in w.alerts))
+        audit_path = w.root / "seat/last-test-audit.json"
+        self.assertEqual(audit_path.stat().st_mode & 0o777, 0o600)
+        raw_audit = audit_path.read_bytes()
+        audit = json.loads(raw_audit)
+        self.assertEqual((audit["schema"], audit["last_bypass_at"], audit["last_close_verdict"],
+                          audit["routed"], audit["missed"], audit["takt_submitted"]),
+                         ("agentinfra.lf-seat-test-audit/2", audit["last_close_at"], "bypassed", 2, 1, 0))
+        self.assertGreater(audit["last_bypass_at"], 0)
+        self.assertNotIn("missed_reasons", audit)
+
+        # Retry of the same collect writes identical bytes.
+        w.service.record_test_audit(run, json.loads((io / "drain-receipt.json").read_text()), None, event_at=audit["last_close_at"])
+        self.assertEqual(audit_path.read_bytes(), raw_audit)
+
+        # Subsequent clean/legacy close updates last_close_* but preserves last_bypass_at!
+        w.alerts.clear()
+        saved_bypass = audit["last_bypass_at"]
+        w.service.record_test_audit("seat-clean", {"seat": "seat-clean", "schema": "devslot.drain/1",
+                                                   "hook_routed": 1, "hook_missed": 0, "takt_submitted": 1}, None, event_at=saved_bypass + 50)
+        self.assertFalse(w.alerts)
+        after_clean = json.loads(audit_path.read_text())
+        self.assertEqual((after_clean["last_bypass_at"], after_clean["last_close_verdict"], after_clean["last_close_at"]),
+                         (saved_bypass, "clean", saved_bypass + 50))
+
+        # Wrong seat or wrong schema does not trigger alert or change last_bypass_at.
+        for bad in ({"schema": "wrong", "seat": "s2", "hook_routed": 1, "hook_missed": 0, "takt_submitted": 0},
+                    {"schema": "devslot.drain/1", "seat": "other-seat", "hook_routed": 1, "hook_missed": 0, "takt_submitted": 0}):
+            w.service.record_test_audit("s2", bad, None, event_at=saved_bypass + 90)
+        self.assertFalse(w.alerts)
+        after_bad = json.loads(audit_path.read_text())
+        self.assertEqual((after_bad["last_bypass_at"], after_bad["last_close_verdict"]), (saved_bypass, "invalid"))
+
+        # Near-4MiB legacy drain-receipt plus fixed audit fields is still accepted by collect().
+        run_big = "run-4mib"
+        pad = "x" * (4 * site_module.MIB - 80)
+        (io / "drain-receipt.json").write_text(json.dumps(dict(
+            schema="devslot.drain/1", seat=run_big, cut=[], steps=[{"task_id": "t1", "padding": pad}],
+            hook_routed=0, hook_missed=0, takt_submitted=0, test_route_verdict="none",
+        )))
+        w.service.collect({"allocation_id": run_big, "offer": {k: 1 for k in (
+            "task_id", "run_id", "node_id", "action", "task_attempt", "node_attempt", "execution_generation")}},
+            {"lease": {k: 1 for k in ("lease_id", "fence", "instance_id")}}, {"exit_code": 0})
+        self.assertFalse(any("seat-receipt" in a for a in w.alerts))
+
+        # A previous future last_bypass_at (> now + 60) must be reset to 0 and not propagated.
+        now_t = int(w.service.clock())
+        w.service.record_test_audit("future-s", {"schema": "devslot.drain/1", "seat": "future-s",
+                                                 "hook_routed": 1, "hook_missed": 0, "takt_submitted": 0},
+                                    None, event_at=now_t + 7200)
+        self.assertGreater(json.loads(audit_path.read_text())["last_bypass_at"], now_t + 60)
+        w.service.record_test_audit("clean-next", {"schema": "devslot.drain/1", "seat": "clean-next",
+                                                   "hook_routed": 0, "hook_missed": 0, "takt_submitted": 0},
+                                    None, event_at=now_t + 10)
+        self.assertEqual(json.loads(audit_path.read_text())["last_bypass_at"], 0)
 
 
 class Relay(unittest.TestCase):

@@ -11,7 +11,8 @@ MARKER = (PROFILE + "\n").encode("ascii")
 MIB = 2**20
 GIB = 2**30
 MIN_MEMORY = 40 * GIB
-MAX_RUNTIME = 1260
+MAX_RUNTIME = 1800
+MAX_DISK_MIB = 16384
 START_GRACE = 45
 STOP_GRACE = 10
 RETURN_GRACE = 105
@@ -91,7 +92,7 @@ def relative(value):
 def limits(value):
     exact(value, RESOURCES, "resource fields")
     for field, low, high in (("cpus", 1, 4), ("memory_mib", 256, 40960),
-                             ("disk_mib", 96, 4096), ("seconds", 1, MAX_RUNTIME)):
+                             ("disk_mib", 96, MAX_DISK_MIB), ("seconds", 1, MAX_RUNTIME)):
         reject(bounded(value[field], low, high), field + " outside short-profile range")
     return value
 

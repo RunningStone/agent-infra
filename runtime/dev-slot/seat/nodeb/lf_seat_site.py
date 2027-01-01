@@ -282,12 +282,62 @@ class SeatService(Service):
             self.show()
 
     # ---- end ------------------------------------------------------------------------------------------------------------
+    def record_test_audit(self, run, receipt, summary=None, event_at=None):
+        """Record safe numeric test-route summary for NODEB monitoring without ever blocking seat return."""
+        try:
+            when = event_at if type(event_at) in (int, float) else (
+                receipt.get("finished_at") if type(receipt) is dict and type(receipt.get("finished_at")) in (int, float)
+                else self.clock()
+            )
+            when = max(0, int(when))
+            prev_bypass = 0
+            now_clock = int(self.clock())
+            got_prev = small(self.seat / "last-test-audit.json", 4096)
+            if got_prev is not None:
+                prev = got_prev[0]
+                if (prev.get("schema") == "@@NAMESPACE@@.lf-seat-test-audit/2"
+                        and type(prev.get("last_bypass_at")) is int
+                        and 0 <= prev["last_bypass_at"] <= now_clock + 60):
+                    prev_bypass = prev["last_bypass_at"]
+            valid_receipt = (type(receipt) is dict and receipt.get("schema") == "devslot.drain/1"
+                             and receipt.get("seat") == run)
+            bypass = 0
+            routed = missed = submitted = 0
+            verdict = "invalid"
+            if valid_receipt:
+                if all(type(receipt.get(k)) is int and receipt[k] >= 0
+                       for k in ("hook_routed", "hook_missed", "takt_submitted")):
+                    routed, missed, submitted = receipt["hook_routed"], receipt["hook_missed"], receipt["takt_submitted"]
+                    bypass = int((routed > 0 or missed > 0) and submitted == 0)
+                    verdict = "bypassed" if bypass else "clean"
+                else:
+                    verdict = "legacy"
+            audit = dict(
+                schema="@@NAMESPACE@@.lf-seat-test-audit/2",
+                last_bypass_at=when if bypass else prev_bypass,
+                last_close_at=when,
+                last_close_verdict=verdict,
+                routed=routed,
+                missed=missed,
+                takt_submitted=submitted,
+            )
+            if bypass:
+                self.alert("seat-takt-bypass", Refused(f"开发位有测试命令但 takt 提交为 0：{run} routed={routed} missed={missed}"))
+            if self.seat.is_dir():
+                swap(self.seat / "last-test-audit.json", encode(audit), 0o600)
+        except Exception as exc:
+            try:
+                self.alert("seat-test-audit", exc)
+            except Exception:
+                pass
+
     def collect(self, c, row, step):
         """Everything has ended. What the script handed in becomes the result; without its receipt the seat is still returned."""
         run, code = c["allocation_id"], step["exit_code"]
-        got = {n: (small(self.seat/"io"/(n+".json"), 4*MIB) or (None,))[0] for n in ("drain-receipt", "summary", "status")}
+        got = {n: (small(self.seat/"io"/(n+".json"), 4*MIB + (1024 if n in ("drain-receipt", "summary") else 0)) or (None,))[0]
+               for n in ("drain-receipt", "summary", "status")}
         receipt = got["drain-receipt"]
-        if receipt is None or receipt.get("seat") != run:
+        if receipt is None or receipt.get("seat") != run or receipt.get("schema") != "devslot.drain/1":
             receipt = None
             self.alert("seat-receipt", Refused("已退净但回执缺失 "+run))      # the return itself does not wait for it
         body = json.dumps(dict(schema="@@NAMESPACE@@.lf-seat-result/1", seat=run, exit_code=code, close=self.closing(self.private.read(), run),
@@ -298,6 +348,7 @@ class SeatService(Service):
                         artifacts=[], **{k: lease[k] for k in ("lease_id", "fence", "instance_id")},
                         **{k: o[k] for k in ("task_id", "run_id", "node_id", "action", "task_attempt", "node_attempt", "execution_generation")})
         self.store_result(run, encode(manifest), body, {}, dict(complete=code == 0 and receipt is not None, exit_code=code))
+        self.record_test_audit(run, receipt, got["summary"], step.get("ended"))
         return self.staged_result(run)
 
     # ---- the watcher on @@REMOTE_NODE@@, the driver on the Mac ----------------------------------------------------------------------

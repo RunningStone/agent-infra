@@ -113,6 +113,26 @@ class ScanGuardTest(unittest.TestCase):
         }))
         self.assertFalse(probe.daily_clear(self.cfg))
 
+    def test_original_closing_keeps_daily_guard_closed(self):
+        self.assertTrue(probe.daily_clear(self.cfg))
+        original_entrance = sys.modules["original_entrance"]
+        cgroup = self.root / "cgroup"
+        unit = cgroup / "user/job.service"
+        unit.mkdir(parents=True)
+        (unit / "memory.stat").write_text("anon 1024\nshmem 0\nkernel 0\nslab_reclaimable 0\n")
+        (unit / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+        info = unit.stat()
+        with patch.object(original_entrance, "CGROUPS", cgroup):
+            self.register({"phase": "running", "lanes": 1, "reserved_gib": 10, "cpus": [3],
+                           "control_group": "/user/job.service", "cgroup_dev": info.st_dev, "cgroup_inode": info.st_ino})
+            self.assertFalse(probe.daily_clear(self.cfg))
+            shutil.rmtree(unit)
+            self.assertFalse(probe.daily_clear(self.cfg))
+            unit.mkdir()
+            self.assertFalse(probe.daily_clear(self.cfg))
+        (self.registrations / "eval.json").unlink()
+        self.assertTrue(probe.daily_clear(self.cfg))
+
     def test_original_unread_lock_and_missing_module_close_the_guard(self):
         with (self.registrations / ".admission.lock").open("rb+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

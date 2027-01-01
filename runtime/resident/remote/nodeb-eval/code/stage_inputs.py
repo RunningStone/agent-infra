@@ -14,7 +14,7 @@ from cfd_pack_plan import COMMIT, HOST, REPO, TREE
 from order_model import CFD_LEGACY, CFD_SIMPLIFY, GIB, decode, digest, encode, manifest, reject, relative
 from protected_io import artifact, directory, object_file, read
 
-UID, GID = 1010, 1011
+UID, GID = int("@@REMOTE_OPERATOR_UID@@"), int("@@REMOTE_OPERATOR_GID@@")
 ORIGINAL_KIT = Path(HOST) / "@@ORIGINAL_KIT_NAME@@"
 ORIGINAL_DATA = Path("@@REMOTE_ORIGINAL_DATA@@")
 TOOLCHAIN = Path("@@NODEB_HOME@@/@@REMOTE_TOOLCHAIN_REL@@")

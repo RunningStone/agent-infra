@@ -57,7 +57,7 @@ def setUpModule():
     tree = ast.parse((RES/"short-lane/lane.py").read_bytes()).body
     whole, = [n for n in tree if isinstance(n, ast.ClassDef) and n.name == "Coordinator"]
     whole.body = [n for n in whole.body if isinstance(n, ast.FunctionDef) and n.name in ("lock", "drive", "outlived", "withdraw", "cancel", "leave", "proved", "shut", "take_out", "gone", "kept", "reconcile", "lost_answer", "unclaimed", "close_site")]
-    steps = [n for n in tree if getattr(n, "name", None) in ("site", "keep", "held_back", "hand_back", "begin", "ask_start", "ask_began", "NotStarted", "Started")
+    steps = [n for n in tree if getattr(n, "name", None) in ("site", "keep", "held_back", "hand_back", "begin", "ask_start", "ask_began", "SubmissionDeferred", "NotStarted", "Started")
              or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in ("NATIVE", "FAILURES")]
     # 本号的锁也用封存入口里真的那一个
     take, = [n for n in ast.parse((RES/"renewal/entry.py").read_bytes()).body if getattr(n, "name", None) == "lock"]
@@ -67,7 +67,8 @@ def setUpModule():
     lock = entry["lock"]
     lane = dict(os=os, json=json, time=time, subprocess=subprocess, matches=order_model.matches, reject=order_model.reject, decode=order_model.decode, save=site_runner.save, object_file=site_runner.object_file, SLOT=order_model.SLOT, phase_switch=phase_switch,
                 sealed=SimpleNamespace(nonmutation=lambda: [], **{name: sealed[name] for name in ("Coordinator", "wall", "Wait", "waiting", "SSH", "REMOTE", "encode")}),
-                ask_site=sealed["site"], LIVE={}, AFTER_A2="after-a2", between_renewals=lambda *a: None, peer_lane=Mock(), short=Mock(authorize=lambda *a: dict(window="after-a2")))
+                ask_site=sealed["site"], LIVE={}, AFTER_A2="after-a2", between_renewals=lambda *a: None, expanded_cutoff=lambda *_: None,
+                peer_lane=Mock(), short=Mock(authorize=lambda *a: dict(window="after-a2")))
     exec(compile(ast.Module(body=[*steps, whole], type_ignores=[]), "lane.py", "exec"), lane)
 
 

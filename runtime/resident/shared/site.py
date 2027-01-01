@@ -30,15 +30,15 @@ EXPORT = CONTROL/"a2-ep-export"
 EP_GATE = CONTROL/"a2-ep-admission"/"99-gate.conf"
 UNIT = "/usr/bin/systemctl"
 DOCKER = Path("@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@")
-SOCKET = Path("/run/user/1010/docker.sock")
+SOCKET = Path("/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock")
 
 
 def command(args, timeout=6):
     done = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, timeout=timeout, check=True,
                           env={"PATH":"/usr/bin:/bin", "HOME":"@@NODEB_HOME@@", "LANG":"C",
-                               "XDG_RUNTIME_DIR":"/run/user/1010",
-                               "DBUS_SESSION_BUS_ADDRESS":"unix:path=/run/user/1010/bus"})
+                               "XDG_RUNTIME_DIR":"/run/user/@@REMOTE_OPERATOR_UID@@",
+                               "DBUS_SESSION_BUS_ADDRESS":"unix:path=/run/user/@@REMOTE_OPERATOR_UID@@/bus"})
     need(len(done.stdout) <= 32768, "bounded NODEB operator output")
     return done.stdout
 
@@ -55,8 +55,8 @@ def boundary_pin():
 
 
 def exact_site(scope, expected=None):
-    need(socket.gethostname().split(".", 1)[0] == "nodeb" and os.getuid() == os.geteuid() == 1010
-         and os.getgid() == os.getegid() == 1011, "NODEB operator identity")
+    need(socket.gethostname().split(".", 1)[0] == "nodeb" and os.getuid() == os.geteuid() == int("@@REMOTE_OPERATOR_UID@@")
+         and os.getgid() == os.getegid() == int("@@REMOTE_OPERATOR_GID@@"), "NODEB operator identity")
     need(set(scope) == {"run", "contract_sha256", "priority"} and RUN.fullmatch(scope["run"])
          and SHA.fullmatch(scope["contract_sha256"]) and type(scope["priority"]) is int, "protected A2 scope")
     where = directory(OUTER/scope["run"])
@@ -86,7 +86,7 @@ def exact_site(scope, expected=None):
 def docker(ep, *args):
     sock = SOCKET.stat()
     config = directory(CONTROL/"nodeb/empty-docker-config")
-    need(stat.S_ISSOCK(sock.st_mode) and sock.st_uid == 1010 and not any(config.iterdir()),
+    need(stat.S_ISSOCK(sock.st_mode) and sock.st_uid == int("@@REMOTE_OPERATOR_UID@@") and not any(config.iterdir()),
          "original rootless engine and empty client config")
     return command([str(DOCKER), "--config", str(config), "--host", "unix://"+str(SOCKET), *args])
 
@@ -106,7 +106,7 @@ def inspect_ep(binding):
 def export_directory(path):
     mode = {EXPORT: 0o755, EP_GATE.parent: 0o711}[path]
     st = path.lstat()
-    need(path.resolve(strict=True)==path and stat.S_ISDIR(st.st_mode) and st.st_uid==1010
+    need(path.resolve(strict=True)==path and stat.S_ISDIR(st.st_mode) and st.st_uid==int("@@REMOTE_OPERATOR_UID@@")
          and stat.S_IMODE(st.st_mode)==mode, "exact dedicated A2 directory mode")
 
 

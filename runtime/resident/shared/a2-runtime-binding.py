@@ -40,7 +40,7 @@ def read(path, mode=0o400):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == 1010 and info.st_nlink == 1
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == int("@@REMOTE_OPERATOR_UID@@") and info.st_nlink == 1
                 and stat.S_IMODE(info.st_mode) == mode and 0 < info.st_size <= 65536, "sealed managed input")
         result = stream.read(65537)
     require(len(result) == info.st_size, "bounded input changed")
@@ -50,7 +50,7 @@ def read(path, mode=0o400):
 def secure_dir(path):
     require(path.resolve(strict=True) == path, "physical managed directory")
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 1010 and info.st_gid == 1011
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == int("@@REMOTE_OPERATOR_UID@@") and info.st_gid == int("@@REMOTE_OPERATOR_GID@@")
             and stat.S_IMODE(info.st_mode) == 0o700, "managed owner and mode")
 
 
@@ -79,7 +79,7 @@ def verify_entry():
 def ticket_for(run):
     match = RUN.fullmatch(run)
     require(socket.gethostname().split(".", 1)[0] == "nodeb" and
-            os.getuid() == os.geteuid() == 1010 and os.getgid() == 1011 and match is not None, "original runtime host")
+            os.getuid() == os.geteuid() == int("@@REMOTE_OPERATOR_UID@@") and os.getgid() == int("@@REMOTE_OPERATOR_GID@@") and match is not None, "original runtime host")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from coexist import UNIT_SECONDS, opening
     where = OUTER / run
@@ -123,7 +123,7 @@ def capture(run):
             and pid > 1 and HEX32.fullmatch(inv) and inv != "0"*32 and current["Restart"] == "no"
             and current["KillMode"] == "control-group" and current["SendSIGKILL"] == "yes", "exact live systemd owner")
     require(inv == launch["invocation_id"] and pid == launch["main_pid"]
-            and cg.startswith("/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@/")
+            and cg.startswith("/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@/")
             and cg.endswith("/"+unit) and ".." not in Path(cg).parts, "one actual invocation")
     require((Path("/proc")/str(pid)/"cgroup").read_text().splitlines() == ["0::"+cg], "main process cgroup")
     group = Path("/sys/fs/cgroup" + cg)

@@ -1,0 +1,135 @@
+{"command":"/usr/bin/time -f 'elapsed=%e' taskset -c 2 env -u OLD -u UNUSED MODE=test \"$py\" -m pytest -q","expect":"该改"}
+{"command":"/usr/bin/time --format='%e' --output timing.txt taskset --cpu-list 1,2 env --unset=OLD python3 -m pytest","expect":"该改"}
+{"command":"/usr/bin/time -o timing.txt timeout -s KILL -k 1s 20s pytest -q","expect":"该改"}
+{"command":"timeout --signal=KILL --kill-after 2m 15m python -m unittest","expect":"该改"}
+{"command":"nice -n -5 ionice -c 2 -n 4 env -C project -S '-u OLD bash run.sh'","expect":"该改","files":{"project/run.sh":"python -m unittest\n"}}
+{"command":"ionice -p 42","expect":"不该改"}
+{"command":"taskset 0x3 pytest","expect":"该改"}
+{"command":"taskset --pid --cpu-list 0 42","expect":"不该改"}
+{"command":"stdbuf -i 0 -oL --error=L pytest","expect":"该改"}
+{"command":"chrt --sched-runtime 10000 --fifo 3 pytest","expect":"该改"}
+{"command":"chrt --pid 42","expect":"不该改"}
+{"command":"xvfb-run -a -e xvfb.log --server-args='-screen 0 640x480x24' pytest","expect":"该改"}
+{"command":"env --split-string='timeout -s KILL 30 pytest -q'","expect":"该改"}
+{"command":"env -u pytest grep 'build' README","expect":"不该改"}
+{"command":"chrt -r 1 grep pytest README","expect":"不该改"}
+{"command":"timeout -s KILL 10 grep pytest README","expect":"不该改"}
+{"command":"pytest suite 2>&1 | tail -5","expect":"该改"}
+{"command":"bash runner.sh 2>&1 | grep -E 'passed|failed'","expect":"该改","files":{"runner.sh":"env -u OLD /usr/bin/time -f '%e' \"$py\" -m pytest -q\n"}}
+{"command":"pytest suite &> combined.log","expect":"该改"}
+{"command":"bash runner.sh 2>&1 | tail -5; bash runner.sh 2>&1 | tail -5","expect":"该改","files":{"runner.sh":"env -u OLD /usr/bin/time -f '%e' \"$py\" -m pytest -q\n"}}
+{"command":"pytest suite |& tail -5","expect":"该改"}
+{"command":"pytest suite 2>> errors.log","expect":"该改"}
+{"command":"cd 'sample dir' && sh run.sh","expect":"该改","files":{"sample dir/run.sh":"python -m unittest\n"}}
+{"command":"./runner.sh","expect":"该改","files":{"runner.sh":"bash scripts/entry.sh\n","scripts/entry.sh":"sh scripts/another.sh\n","scripts/another.sh":"pytest -q\n"}}
+{"command":"bash launcher.sh","expect":"不该改","files":{"launcher.sh":"bash inner.sh\n","inner.sh":"bash launcher.sh\n"},"kind":"missed"}
+{"command":"bash launcher.sh","expect":"不该改","files":{"launcher.sh":"bash nested.sh\n","nested.sh":"bash third.sh\n","third.sh":"bash fourth.sh\n","fourth.sh":"pytest\n"},"kind":"missed"}
+{"command":"cat > task.sh <<'EOF'\npytest -q\nEOF\nbash task.sh","expect":"该改","files":{"task.sh":"printf 'untested\\n'\n"}}
+{"command":"tee task.sh <<-'EOF' >/dev/null\n\tpython3 -m unittest\n\tEOF\n./task.sh","expect":"该改"}
+{"command":"tee task.sh <<'EOF' >/dev/null\nprintf 'pytest\\n'\nEOF\nbash task.sh","expect":"不该改","files":{"task.sh":"pytest\n"}}
+{"command":"cat > task.sh <<EOF\npytest -q\nEOF","expect":"不该改"}
+{"command":"cat > fragment.txt <<'EOF'\ndef test_local(): pass\nEOF\ncat fragment.txt >> suite.py\nbash runner.sh 2>&1 | tail -5","expect":"该改","files":{"runner.sh":"python -m pytest -q suite.py\n"}}
+{"command":"python -I -W ignore local.py","expect":"该改","files":{"local.py":"import pytest as p\np.main(['-q'])\n"}}
+{"command":"python - <<'PY'\nfrom unittest import main as run\nrun()\nPY","expect":"该改"}
+{"command":"python3 - <<'PY'\nprint('unittest.main() or pytest.main()')\nPY","expect":"不该改"}
+{"command":"python sample.py","expect":"不该改","files":{"sample.py":"# pytest.main()\ntext = 'import unittest\\nunittest.main()'\n"}}
+{"command":"python setup.py 2>&1 | tail -5","expect":"不该改","files":{"setup.py":"from pathlib import Path\nprint(Path('suite.py').name)\n"}}
+{"command":"out=$(python -m pytest suite); printf '%s' \"$out\"","expect":"该改"}
+{"command":"out=\"$(printf 'premise:'; python -m pytest suite)\"","expect":"该改"}
+{"command":"out=$(pytest 2>&1 | tail -5)","expect":"不该改","kind":"missed"}
+{"command":"out=$(pytest |& tail -5)","expect":"不该改","kind":"missed"}
+{"command":"out=$(pytest &> test.log)","expect":"不该改","kind":"missed"}
+{"command":"out=$( (pytest) 2>&1 )","expect":"不该改","kind":"missed"}
+{"command":"out=$(pytest 2> /dev/stdout)","expect":"不该改","kind":"missed"}
+{"command":"out=$(pytest 2>/dev/null)","expect":"该改"}
+{"command":"out=`pytest -q`","expect":"不该改","kind":"missed"}
+{"command":"values=(a b); pytest -q","expect":"该改"}
+{"command":"values=(a 'pytest -q'); printf '%s' \"${values[@]}\"","expect":"不该改"}
+{"command":"[[ ready == yes && pytest ]] || printf 'skipped\\n'","expect":"不该改"}
+{"command":"xargs -n 2 pytest","expect":"该改"}
+{"command":"ls | xargs --max-args=2 pytest --collect-only","expect":"该改"}
+{"command":"find suite -name '*.py' -exec pytest {} +","expect":"不该改","kind":"missed"}
+{"command":"source tasks.sh","expect":"不该改","files":{"tasks.sh":"pytest -q\n"},"kind":"missed"}
+{"command":". tasks.sh","expect":"不该改","files":{"tasks.sh":"pytest -q\n"},"kind":"missed"}
+{"command":"eval 'pytest -q'","expect":"不该改","kind":"missed"}
+{"command":"eval 'echo pytest'","expect":"不该改"}
+{"command":"grep -n 'pytest' README.md","expect":"不该改"}
+{"command":"rg 'python -m pytest' .","expect":"不该改"}
+{"command":"cat suite.py","expect":"不该改","files":{"suite.py":"import pytest\npytest.main()\n"}}
+{"command":"sed -n '/pytest/p' suite.txt","expect":"不该改"}
+{"command":"git log --grep='pytest' -1","expect":"不该改"}
+{"command":"ls pytest","expect":"不该改"}
+{"command":"pytest -q -s --version","expect":"不该改"}
+{"command":"python3 -m unittest discover --help","expect":"不该改"}
+{"command":"pytest --collect-only","expect":"该改"}
+{"command":"python3 -m build","expect":"该改"}
+{"command":"python3 -m pip install pytest","expect":"不该改"}
+{"command":"python3 -m pip wheel --no-deps .","expect":"不该改"}
+{"command":"uv pip install --offline pytest","expect":"不该改"}
+{"command":"bash setup.sh","expect":"不该改","files":{"setup.sh":"python -m venv env\npython -m pip wheel --no-deps .\npython -m pip install pytest\n"}}
+{"command":"printf '%s\\n' 'python -m pytest' > task.sh","expect":"不该改"}
+{"command":"/usr/bin/python3 -IS '/opt/a b/devslot_run.py' pytest","expect":"不该改"}
+{"command":"cat <<'EOF' | tee run.sh >/dev/null\npython3 -m unittest\nEOF\nbash run.sh","expect":"该改"}
+{"command":"cat <<'EOF' > old.sh > newest.sh\npytest\nEOF\nbash old.sh","expect":"不该改","kind":"missed"}
+{"command":"cat > run.sh <<'EOF'\npytest\nEOF\nprintf 'echo setup\\n' > run.sh\nbash run.sh","expect":"不该改","kind":"missed"}
+{"command":"out=$(pytest 2> >(cat))","expect":"不该改","kind":"missed"}
+{"command":"[[ ready == yes &&\n pytest ]] || printf 'skipped\\n'","expect":"不该改"}
+{"command":"xargs --replace pytest","expect":"该改"}
+{"command":"bash test_named.sh","expect":"不该改","files":{"test_named.sh":"echo 'pytest.main() is documented here'\n"}}
+{"command":"python test_named.py","expect":"不该改","files":{"test_named.py":"print('only a probe')\n"}}
+{"command":"time -p FOO=1 pytest -q","expect":"该改"}
+{"command":"time ! pytest -q","expect":"该改"}
+{"command":"env time --format=%e pytest","expect":"该改"}
+{"command":"cat <<'PY' | python3 -\nimport pytest\npytest.main()\nPY","expect":"该改"}
+{"command":"python3 - <<< 'import pytest; pytest.main()'","expect":"该改"}
+{"command":"cat <<'EOF' | bash < /dev/null\npytest -q\nEOF","expect":"不该改"}
+{"command":"bash <<< 'echo pytest'","expect":"不该改"}
+{"command":"cd sub && bash ../run.sh","expect":"该改","files":{"run.sh":"pytest -q","sub/.keep":""}}
+{"command":"cd sub || exit 1; bash run.sh","expect":"该改","files":{"sub/run.sh":"pytest -q","run.sh":"echo different"}}
+{"command":"cd sub || return\npython3 run.py","expect":"该改","files":{"sub/run.py":"import unittest\nunittest.main()"}}
+{"command":"cd sub || { echo missing; exit 1; }; bash run.sh","expect":"该改","files":{"sub/run.sh":"pytest -q","run.sh":"echo different"}}
+{"command":"cd sub || { return; }; bash run.sh","expect":"该改","files":{"sub/run.sh":"pytest -q"}}
+{"command":"cd sub || { false && exit 1; }; bash run.sh","expect":"不该改","files":{"sub/run.sh":"pytest -q"}}
+{"command":"bash helper.sh","expect":"不该改"}
+{"command":"python3 test_missing.py","expect":"不该改","kind":"missed"}
+{"command":". missing/activate && pytest -q","expect":"该改"}
+{"command":"source activate && ls","expect":"不该改","files":{"activate":"export BIN=tools\n"}}
+{"command":"source activate && pytest -q","expect":"该改","files":{"activate":"export BIN=tools\n"}}
+{"command":"cmd=\"pytest -q\"; $cmd","expect":"不该改","kind":"missed"}
+{"command":"cmd=\"pytest -q\"; env \"$cmd\"","expect":"不该改","kind":"missed"}
+{"command":"PYTEST=\"pytest -q\"; eval \"$PYTEST\"","expect":"不该改","kind":"missed"}
+{"command":"cmd=\"pytest -q\"; eval '$cmd'","expect":"不该改","kind":"missed"}
+{"command":"command_text=\"pytest -q\"; bash -c \"$command_text\"","expect":"不该改","kind":"missed"}
+{"command":"cmd=\"ls\"; $cmd","expect":"不该改"}
+{"command":"cmd=\"pytest -q\"; printf \"%s\" \"$cmd\"","expect":"不该改"}
+{"command":"taskset -c0 pytest -q","expect":"该改"}
+{"command":"taskset --cpu-list=0,1 pytest -q","expect":"该改"}
+{"command":"chrt -r10 pytest -q","expect":"该改"}
+{"command":"python3 -m coverage run -m pytest -q","expect":"该改"}
+{"command":"python3 -mpytest -q","expect":"该改"}
+{"command":"bash -c'pytest -q'","expect":"该改"}
+{"command":"bash -ce 'pytest -q'","expect":"该改"}
+{"command":"\"$py\" -c 'import pytest; pytest.main()'","expect":"该改"}
+{"command":"\"$py\" run_tests.py","expect":"该改","files":{"run_tests.py":"import pytest; pytest.main()\n"}}
+{"command":"\"$EDITOR\" run_tests.py","expect":"不该改","files":{"run_tests.py":"import pytest; pytest.main()\n"}}
+{"command":"uv --quiet run pytest -q","expect":"该改"}
+{"command":"uv build","expect":"该改"}
+{"command":"uv build --help","expect":"不该改"}
+{"command":"pnpm build","expect":"该改"}
+{"command":"yarn test:unit","expect":"该改"}
+{"command":"npm --prefix frontend test","expect":"该改"}
+{"command":"cargo +nightly test","expect":"该改"}
+{"command":"cargo --manifest-path pkg/Cargo.toml test","expect":"该改"}
+{"command":"cargo --manifest-path pkg/Cargo.toml package","expect":"不该改"}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"import subprocess\nsubprocess.run(['pytest', '-q', *tests])\n"}}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"import subprocess as proc\nproc.call('pytest -q', shell=True)\n"}}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"from subprocess import check_call as check\nfrom sys import executable\ncheck([executable, '-m', 'pytest', target])\n"}}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"import subprocess, sys\nsubprocess.check_output([sys.executable, '-m', 'unittest'])\n"}}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"import subprocess\nsubprocess.Popen(args=('pytest', '-q'))\n"}}
+{"command":"python3 runner.py","expect":"该改","files":{"runner.py":"from os import system\nsystem('pytest -q')\n"}}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"from os import system\nsystem(f'pytest {target}')\n"},"kind":"missed"}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"import subprocess\nargs = ['pytest', '-q'] + selectors\nsubprocess.Popen(args)\n"},"kind":"missed"}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"import subprocess, sys\nmodule = 'pytest'\nsubprocess.run([sys.executable, '-m', module])\n"},"kind":"missed"}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"import subprocess\ntext = 'pytest'\nsubprocess.run(['git', 'grep', text])\n"}}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"import os\nos.system('printf pytest')\n"}}
+{"command":"python3 runner.py","expect":"不该改","files":{"runner.py":"print('subprocess.run([\"pytest\"])')\n"}}

@@ -1095,6 +1095,101 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(set(metrics.referenced(rules.split("  - name: resident")[1])) - metrics.RESIDENT, set())
         self.assertIn("ci_remote_vram_used_bytes", metrics.referenced(json.dumps(panels)))
 
+    def test_closing_metric_and_overdue_alert_29m_vs_31m_and_clear(self):
+        rules_text = (SITE / "monitoring/rules.yml").read_text(encoding="utf-8")
+        alerts = re.findall(r"^\s*- alert:\s*(\w+)", rules_text, re.MULTILINE)
+        self.assertEqual(len(alerts), 26)
+        self.assertIn("NODEBBookingsClosingOverdue", alerts)
+        self.assertIn("NODEBDevSlotTestsBypassedTakt", alerts)
+        self.assertNotIn("ComputeNODEBBookingsNotRefreshed", alerts)
+        self.assertIn("ci_remote_bookings_closing_since_seconds", metrics.RESIDENT)
+
+        block = rules_text.split("- alert: NODEBBookingsClosingOverdue", 1)[1].split("\n      - alert:", 1)[0]
+        self.assertIn("expr: time() - ci_remote_bookings_closing_since_seconds > 1800", block)
+        self.assertIn("{{ $labels.registration }}", block)
+        self.assertIn("{{ $value | humanizeDuration }}", block)
+        self.assertIn("verifier", block.lower())
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            (root / "resident").mkdir()
+            cache = root / "cache.json"
+            with patch.object(collector, "BASE", root), patch.object(collector, "BOOKINGS", root / "jobs/bookings.json"), \
+                    patch.object(collector, "LOGIN", root / "missing-login.json"), \
+                    patch.object(collector, "LF_MANAGEMENT", root / "missing-mgmt.json"), patch.object(
+                        collector, "resources", side_effect=OSError("no nodeb probe")), patch.object(
+                        collector, "inspection", return_value={"inspection_healthy": 1, "delivery_healthy": 1}), patch.object(
+                        collector, "renewal", return_value={}):
+                put(root / "jobs/bookings.json", dict(
+                    ok=True, at=NOW, again_at=NOW + 180,
+                    closing={"job-29m": NOW - 29 * 60, "job 31m/x": NOW - 31 * 60},
+                ), mode=0o400)
+                text = collector.snapshot(NOW, cache).decode("ascii")
+                parsed = metrics.parse(text)
+                self.assertEqual({metric.replace("ci_nodeb_", "ci_remote_") for metric in metrics.referenced(text)} - metrics.RESIDENT, set())
+                by_reg = {row[1]["registration"]: float(row[2]) for row in parsed if row[0] == "ci_nodeb_bookings_closing_since_seconds"}
+                self.assertEqual(by_reg, {"job-29m": NOW - 29 * 60, "job_31m_x": NOW - 31 * 60})
+                self.assertFalse(NOW - by_reg["job-29m"] > 1800)
+                self.assertTrue(NOW - by_reg["job_31m_x"] > 1800)
+
+                (root / "jobs/bookings.json").unlink()
+                put(root / "jobs/bookings.json", dict(ok=True, at=NOW + 60, again_at=NOW + 240, closing={}), mode=0o600)
+                cleared = metrics.parse(collector.snapshot(NOW + 60, cache).decode("ascii"))
+                self.assertFalse(any(row[0] == "ci_nodeb_bookings_closing_since_seconds" for row in cleared))
+
+                (root / "jobs/bookings.json").unlink()
+                put(root / "jobs/bookings.json", dict(ok=True, at=NOW, again_at=NOW + 180, closing={"job-stale": NOW - 2000}), mode=0o400)
+                stale = metrics.parse(collector.snapshot(NOW + 901, cache).decode("ascii"))
+                self.assertFalse(any(row[0] == "ci_nodeb_bookings_closing_since_seconds" for row in stale))
+
+    def test_devslot_bypass_probe_metric_and_alert_do_not_page_or_leak_paths(self):
+        rules_text = (SITE / "monitoring/rules.yml").read_text(encoding="utf-8")
+        block = rules_text.split("- alert: NODEBDevSlotTestsBypassedTakt", 1)[1].split("\n      - alert:", 1)[0]
+        self.assertIn("ci_remote_devslot_test_bypass_seconds > 0", block)
+        self.assertIn(">= -60", block)
+        self.assertIn("<= 3600", block)
+        self.assertIn("severity: warning", block)
+        self.assertIn("hook-reported test commands and zero takt submissions", block)
+        self.assertNotIn("NODEBDevSlotTestsBypassedTakt", notice.FORWARD_WARNINGS)
+        self.assertIn("ci_remote_devslot_test_bypass_seconds", metrics.RESIDENT)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve()
+            seat_dir = home / ".agent-infra-resident/resident-example-v1/lf-site/seat"
+            seat_dir.mkdir(parents=True)
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+
+            audit_file = seat_dir / "last-test-audit.json"
+            payload = dict(schema="agentinfra.lf-seat-test-audit/2", last_bypass_at=NOW - 120,
+                           last_close_at=NOW - 60, last_close_verdict="clean",
+                           routed=3, missed=0, takt_submitted=3, extra_path="/secret/test.py")
+            put(audit_file, payload, mode=0o600)
+            self.assertEqual(probe.seat_audit(str(home), now=NOW), NOW - 120)
+            m = collector.resource_metrics({**resources(), "devslot_bypass": NOW - 120}, NOW)
+            self.assertEqual(m["nodeb_devslot_test_bypass_seconds"], NOW - 120)
+            self.assertTrue({"ci_" + key.split("{")[0].replace("nodeb_", "remote_") for key in m} <= metrics.RESIDENT)
+
+            # Mode != 0600, hardlink > 1, old v1 schema, missing required fields, or future timestamp > now + 60 are rejected.
+            audit_file.chmod(0o644)
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+            audit_file.chmod(0o600)
+            hardlink = seat_dir / "link.json"
+            os.link(audit_file, hardlink)
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+            hardlink.unlink()
+
+            put(audit_file, dict(payload, last_bypass_at=NOW + 61), mode=0o600)
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+            # A future last_close_at must not hide a valid recent last_bypass_at.
+            put(audit_file, dict(payload, last_bypass_at=NOW - 30, last_close_at=NOW + 7200), mode=0o600)
+            self.assertEqual(probe.seat_audit(str(home), now=NOW), NOW - 30)
+            put(audit_file, dict(schema="agentinfra.lf-seat-test-audit/1", at=NOW, bypass=1), mode=0o600)
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+
+            audit_file.unlink()
+            audit_file.symlink_to("/etc/passwd")
+            self.assertIsNone(probe.seat_audit(str(home), now=NOW))
+
     def test_dashboard_links_reach_a_served_location(self):
         from tests.test_proxy_recreate import _match_nginx_location, _parse_nginx_blocks
 

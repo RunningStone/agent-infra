@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -159,6 +160,34 @@ def processes():
             sum(row[1].startswith("Z") for row in rows)]
 
 
+def seat_audit(home, now=None):
+    if type(home) is not str or not Path(home).is_absolute():
+        return None
+    path = Path(home) / "@@RESIDENT_DOTDIR@@/@@GENERATION@@/lf-site/seat/last-test-audit.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_nlink != 1 or info.st_uid != os.getuid() or not 0 < info.st_size <= 4096):
+                return None
+            row = json.loads(f.read(4097))
+    except (OSError, ValueError, RecursionError):
+        return None
+    required = {"schema", "last_bypass_at", "last_close_at", "last_close_verdict",
+                "routed", "missed", "takt_submitted"}
+    if (type(row) is not dict or not required <= set(row)
+            or row.get("schema") != "@@NAMESPACE@@.lf-seat-test-audit/2"
+            or row.get("last_close_verdict") not in ("bypassed", "clean", "legacy", "invalid")
+            or any(type(row.get(k)) is not int or not 0 <= row[k] < 2**63
+                   for k in ("last_bypass_at", "last_close_at", "routed", "missed", "takt_submitted"))):
+        return None
+    current = int(time.time()) if now is None else now
+    if row["last_bypass_at"] > current + 60:
+        return None
+    return row["last_bypass_at"]
+
+
 def paths(config):
     return {key: str(Path(config["home"]) / path[2:]) if path.startswith("~/") else path
             for key, path in config["directories"].items()}
@@ -284,6 +313,9 @@ def report(request):
 
     deadline = time.monotonic() + min(300, request.get("daily_seconds", 0))
     fast = probe()
+    audit = seat_audit(request.get("home")) if type(request) is dict else None
+    if audit is not None:
+        fast["devslot_bypass"] = audit
     emit(fast)
     if os.getuid() == 0:
         return

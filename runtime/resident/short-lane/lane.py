@@ -4,15 +4,16 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 RETRY = Path("@@MAC_HOME@@/Library/Application Support/@@COMPUTE@@/overlays/@@OVERLAY_SERIES@@/production-20261228/retry-02")
 ASSEMBLY = RETRY/"a2-assembly-360"
-SEAL = "@@RELEASE_SEAL@@"
+SEAL = "@@PIN_EVAL_RELEASE_SEAL@@"
 SHORT = RETRY/"a2-short-by-ticket-r4"                   # the reviewed time-limit package; its apply.py installs the schedd rule from here
-SHORT_SEAL = "@@SHORT_SEAL@@"
+SHORT_SEAL = "@@PIN_EVAL_SHORT_SEAL@@"
 USED = ("a2_entry.py", "a2_hold_policy.py", "authority.py", "coexist.py", "drive_once.py", "entry.py", "eval_entry.py", "joint.py", "native.py",
         "native_extension.py", "order_model.py", "protected_io.py", "schedd-gate.baseline-closed.conf",
         "schedd-gate.baseline-open.conf", "schedd_gate.py")
@@ -117,14 +118,30 @@ NODEB_ARCH = ANY_ARCH.replace(b"= (TARGET.Name", b'= (TARGET.OpSys =?= "LINUX") 
 
 
 def declared(program):
-    """The sealed native program, with only this lane's own submit file changed."""
-    if program.count(NODEB_ARCH) == 1 and ANY_ARCH not in program:
+    """Give the declared lane its submit file and let it archive a proved unsent draft."""
+    if not (program.count(NODEB_ARCH) == 1 and ANY_ARCH not in program):
+        reject(program.count(ANY_ARCH) == 1, "another native program")
+        program = program.replace(ANY_ARCH, NODEB_ARCH)
+    if program.count(DEFERRED_DRAFT) == 1:
         return program
-    reject(program.count(ANY_ARCH) == 1, "another native program")
-    return program.replace(ANY_ARCH, NODEB_ARCH)
+    reject(program.count(ANSWER) == 1, "another native lookup")
+    return program.replace(ANSWER, DEFERRED_DRAFT + ANSWER)
 
 
 ANSWER = b"        return dict(observation=observed)\n"
+DEFERRED_DRAFT = b"""        if "defer_draft" in req:
+            need(observed is None, "a native job appeared before the submission was deferred")
+            eval_no_replay(scope)
+            folder = eval_folder(scope)
+            directory(folder, 1000)
+            need(checked_file(folder / "job.sub", 8192, 1000, 0o400) == eval_submit_file(scope)
+                 and checked_file(folder / "request.txt", 4096, 1000, 0o400) == MARKER
+                 and sha(checked_file(folder / "review.ads", 131072, 1000)) == req["defer_draft"], "eval-dump-drift")
+            saved = folder.with_name("." + folder.name + ".deferred-" + str(time.time_ns()))
+            need(not os.path.lexists(saved), "deferred draft already exists")
+            os.rename(folder, saved)
+            syncdir(folder.parent)
+"""
 NEVER = (b"        eval_no_replay(scope)\n"
          b'        need(not os.path.lexists(eval_folder(scope)), "eval-folder-already-present")\n') + ANSWER
 
@@ -276,18 +293,27 @@ def transport_stops(now):
     return sorted(stops)
 
 
-def between_renewals(plan, wall, now):
+def between_renewals(plan, wall, now, *, submitting=False, early_cutoff=None):
     """A Run starts only once the last renewal is old enough, ends before the next one, and with the belt on stays on one side of a stop."""
     ready, clock = renewed_at(plan, now) + START_AFTER, lambda at: time.strftime("%H:%M:%SZ", time.gmtime(at))
     if now < ready:
         sealed.waiting("packages start %d seconds after a renewal, from %s" % (START_AFTER, clock(ready)))
-    if now + wall + RENEWAL_ROOM > sealed.activation(plan, now):
+    end = sealed.activation(plan, now) - RENEWAL_ROOM
+    if early_cutoff is not None:
+        end = min(end, early_cutoff)
+    if submitting:
+        submission_room(now, end, wall)
+    if now + wall > end:
         sealed.waiting("the full Run does not leave %d seconds before the next renewal" % RENEWAL_ROOM)
     room = belt()
     for at in transport_stops(now) if room["enabled"] else ():
-        if at - room["before"] - wall < now < at + room["after"]:
+        last = at - room["before"] - wall
+        if submitting and now <= last:
+            submission_room(now, at - room["before"], wall)
+        if last < now < at + room["after"]:
             sealed.waiting("the full Run would cross the transport stop at %s; it starts until %s or from %s"
                            % (clock(at), clock(at - room["before"] - wall), clock(at + room["after"])))
+    return end
 
 
 def site(action, data):
@@ -454,7 +480,38 @@ def held_back(order, path):
 
 AFTER_A2 = "after-a2"                                   # the time-limit package's name for its rule once A2 has been retired by its finish
 RENEWAL_ROOM = 300                                      # left free before the next renewal, to remove a job that the schedd stopped
+SUBMISSION_ROOM = 60                                    # time left for a new Held ticket to be armed after it is sent
 FAILURES = (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError)     # short.BindingUncertain is a RuntimeError
+
+
+class SubmissionDeferred(sealed.Wait):
+    """The available window is too short or the active renewal cannot be read."""
+
+
+def submission_room(now, end, wall):
+    latest = end - wall - SUBMISSION_ROOM
+    if now > latest:
+        clock = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(latest))
+        raise SubmissionDeferred(f"submit by {clock} to leave {wall} seconds for the full Run and {SUBMISSION_ROOM} more for admission")
+
+
+def expanded_cutoff(limits, now):
+    """The sealed renewal reader cannot carry a short beyond its old envelope."""
+    if limits["disk_mib"] <= 4096 and limits["seconds"] <= 1260:
+        return None
+    try:
+        active = object_file(ADMIN.parent/"transport/hot-epochs.json", owner=os.getuid())["active"]
+        reject(shaped(active, re.compile(r"b(?:[0-9]{6}|[0-9]{10})")), "active batch name")
+        batch = object_file(sealed.ACTIVATIONS.root/active/"activation.json", owner=os.getuid())
+        activated, expires = batch["activated_at"], batch["common_not_after"]
+        reject(matches(batch, {"generation": GEN, "batch": active})
+               and type(activated) is int and type(expires) is int and activated <= now < expires
+               and batch["renew_at"] == expires - 1200, "active batch window")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as why:
+        raise SubmissionDeferred("the active identity window is unreadable") from why
+    # Keep the first possible renewal in step with jobs/job.py:short_papers().
+    earliest = min(batch["renew_at"], expires - min(4 * 3600, (expires - activated) // 3))
+    return earliest - RENEWAL_ROOM
 
 
 class HeldAfterStart(ValueError):
@@ -472,6 +529,12 @@ class Coordinator(sealed.Coordinator):
         """The sealed window, asked before the submission, again under its lock and again before the arm. In addition only after a complete A2,
         whatever the window says, or after one that is closed out and not repeated, and with room before the next renewal after the payload,
         its stop and the return of its files."""
+        submitting = not os.path.lexists(self.path)
+        wall = sealed.wall(self.o)
+        early = expanded_cutoff(self.o["limits"], now)
+        if submitting:
+            until = min(self.a["not_after"], early) if early is not None else self.a["not_after"]
+            submission_room(now, until, wall)
         closed = None if settled_receipt() else a2_closeout()
         sealed.a2_settled = (lambda: True) if closed else settled_receipt          # only for the sealed window's own question, just below
         try:
@@ -482,12 +545,14 @@ class Coordinator(sealed.Coordinator):
             sealed.waiting("A2 is running; packages follow after it")
         if not closed:
             a2_complete()
-        between_renewals(plan, sealed.wall(self.o), now)
+        renewal_end = between_renewals(plan, wall, now, submitting=submitting, early_cutoff=early)
         if closed:
             self.a2_gone(closed["job"])
         else:
             self.peers, _ = peer_lane.inspect(self, os.path.lexists(self.path/"send-intent.json"))
-        self.end = min(end, self.hour(now), sealed.activation(plan, now) - RENEWAL_ROOM)
+        self.end = min(end, self.hour(now), renewal_end)
+        if submitting:
+            submission_room(int(time.time()), self.end, wall)
         return self.end, active, plan
 
     def hour(self, now):
@@ -513,23 +578,49 @@ class Coordinator(sealed.Coordinator):
         # claimant may appear between the first NODEB check, native dump and send.
         observed, rows = peer_lane.inspect(self, False)
         reject(observed == self.peers == self.sampled, "resource roster changed since NODEB check")
-        self.recheck_time()
+        self.recheck_time(submitting=True)
         return rows
 
-    def recheck_time(self):
-        now = int(time.time())
+    def recheck_time(self, *, submitting=False):
         reject(not any(os.path.lexists(p) for p in sealed.nonmutation()), "new fence")
         plan = object_file(ADMIN/"plan.json", owner=os.getuid(), mode=0o400)
         opened = object_file(ADMIN/"OPEN.json", owner=os.getuid(), mode=0o400)
-        reject(self.a["not_before"] <= now and now + sealed.wall(self.o) <= min(
-               self.end, self.a["not_after"], plan["sites"]["nodeb"]["lease_end"], opened["not_after"]),
-               "no full signed interval")
-        between_renewals(plan, sealed.wall(self.o), now)
+        now, wall = int(time.time()), sealed.wall(self.o)
+        early = expanded_cutoff(self.o["limits"], now)
+        end = min(self.end, self.a["not_after"], plan["sites"]["nodeb"]["lease_end"], opened["not_after"])
+        if early is not None:
+            end = min(end, early)
+            if not submitting and now + wall > early:
+                sealed.waiting("the full Run does not fit before the first possible renewal")
+        if submitting:
+            submission_room(now, end, wall)
+        reject(self.a["not_before"] <= now and now + wall <= end, "no full signed interval")
+        between_renewals(plan, wall, now, submitting=submitting, early_cutoff=early)
+        if submitting:
+            submission_room(int(time.time()), end, wall)
 
     def submit(self):
         self.submitting = True
+        self.deferred = None
         try:
             return super().submit()
+        except SubmissionDeferred as why:
+            if self.deferred is not None:
+                # The sealed submission has restored its gate before releasing the original lock.
+                fd = self.lock()
+                try:
+                    reject(self.kept("submit-intent.json") == self.deferred and self.observe() is None,
+                           "submission changed before the deferral was recorded")
+                    drafts = sealed.ROOT/"deferred-submissions"
+                    drafts.mkdir(mode=0o700, exist_ok=True)
+                    directory(drafts, os.getuid())
+                    save(self.path/"timing-deferral.json", {"reason": str(why)})
+                    os.rename(self.path, drafts/f"{self.run}.{time.time_ns()}")
+                    sync(drafts)
+                    sync(self.room)
+                finally:
+                    os.close(fd)
+            raise
         finally:
             self.submitting = False
 
@@ -539,6 +630,7 @@ class Coordinator(sealed.Coordinator):
         held = super().lock()
         try:
             if self.submitting and not self.path.exists():
+                self.recheck_time(submitting=True)
                 short.prepare(self)
                 reject(short.current(short.engine(self.resident))[0] == AFTER_A2,
                        "the rule without the A2 exception is not in force; run the time-limit package's finish first")
@@ -552,7 +644,13 @@ class Coordinator(sealed.Coordinator):
 
     def mac(self, action, **values):
         if action in ("stage", "send"):
-            values["peer_rows"] = self.pre_send()
+            try:
+                values["peer_rows"] = self.pre_send()
+            except SubmissionDeferred:
+                if action == "send":
+                    super().mac("lookup", defer_draft=values["dump_sha256"])
+                self.deferred = self.kept("submit-intent.json")
+                raise
         if action == "release":
             peer_lane.peers.require_releasable(values["global_job_id"])
             armed = self.kept("release-intent.json")
@@ -626,9 +724,24 @@ class Coordinator(sealed.Coordinator):
         return view
 
     def outlived(self):
-        """A job that was never released waits for NODEB as long as its approval still has room for the whole Run. Afterwards it leaves the
-        queue under its own number, unstarted; it is not extended and nothing is submitted in its place."""
-        if time.time() + sealed.wall(self.o) < self.a["not_after"]:
+        """Remove an unreleased job once its full Run no longer fits before approval expiry or the early renewal cutoff."""
+        def expired():
+            now = time.time()
+            try:
+                early = expanded_cutoff(self.o["limits"], int(now))
+            except SubmissionDeferred:
+                return None  # The drive can still observe existing work. Admission reports the unreadable window.
+            approval = self.a["not_after"]
+            before_renewal = early is not None and early <= approval
+            if now + sealed.wall(self.o) < (early if before_renewal else approval):
+                return None
+            if early is not None and any(self.path.glob("release-intent.*.json")):
+                return None
+            if before_renewal:
+                return "not started: cancelled before the first possible renewal because the full Run no longer fits"
+            return "not started: NODEB had no room before its approval ran out"
+
+        if os.path.lexists(self.path/"release-intent.json") or expired() is None:
             return None
         lock = self.lock()
         try:
@@ -638,11 +751,14 @@ class Coordinator(sealed.Coordinator):
             row = view.get("native") or {}
             if not matches(view, {"state": "held", "source": "queue"}) or row.get("numjobstarts") != 0 or row.get("remotehost"):
                 return None
+            reason = expired()  # The active identity may have changed before we took the queue lock.
+            if reason is None:
+                return None
             save(self.path/"cancel-intent.json", {"job": row["globaljobid"]})           # leave() goes on from here if the answer is lost
             self.mac("cancel", global_job_id=row["globaljobid"])
         finally:
             os.close(lock)
-        return {**self.proved(row["globaljobid"]), "reason": "not started: NODEB had no room before its approval ran out"}
+        return {**self.proved(row["globaljobid"]), "reason": reason}
 
     def withdraw(self):
         """A generic job that the switch does not let go, and that never was, leaves the short lane to the others: by the usual cancel, once the queue

@@ -279,8 +279,11 @@ def look(site_cfg, again=False):
 def apply(site_cfg):
     store_dir = site_cfg.store()
     again, done = files.begun(HERE, store_dir), store_dir / files.DONE
+    policy = files.job_policy_changed(table(), mac=False)
     if again and os.path.lexists(done):
         files.check(HERE, installed=True)
+        if policy:
+            files.job_policy(site_cfg.root, "policy-check")
         together(site_cfg)
         if has("site"):
             tool(site_cfg, "site-verify")
@@ -291,10 +294,14 @@ def apply(site_cfg):
     def change():
         unsigned()                                                   # again, now that nothing more can be let in
         if not again:
+            if policy:
+                files.job_policy(site_cfg.root, "policy-check")
             files.backup(HERE, store_dir, site_cfg.written if has("site") else ())
             files.steps("备份", str(store_dir))
         stop(site_cfg)
-        files.place(HERE)
+        files.place(HERE, store_dir)
+        if policy:
+            files.job_policy(site_cfg.root, "policy-check")
         files.steps("换文件", "已换，读回一致")
     swap(site_cfg, change)
     together(site_cfg)
@@ -316,9 +323,14 @@ def back(site_cfg):
     done = store_dir / files.DONE
 
     def change():
+        policy = files.job_policy_changed(table(), mac=False)
+        if policy:
+            unsigned()
         done.unlink(missing_ok=True)
         stop(site_cfg)
         files.restore(HERE, store_dir)
+        if policy:
+            files.job_policy(site_cfg.root, "policy-check")
         files.steps("换文件", "已放回，读回一致")
     swap(site_cfg, change)
     together(site_cfg)

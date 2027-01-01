@@ -225,6 +225,8 @@ def publish(s, run, lane, papers, place, fresh, old):
         full = refusal(s, run)
         need(full is None, full)
         if lane == "long":
+            waiting = site.exclusive_short_gap()
+            need(waiting is None, waiting)
             from long_resources import ALLOCATABLE
             cores = json.loads(papers["reservation.json"])["cores"]
             need(all(min(site.sibling_set(cpu)) in ALLOCATABLE for cpu in cores), "reservation uses cores outside 0-9")

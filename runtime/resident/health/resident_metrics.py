@@ -36,6 +36,7 @@ GEN = "@@GENERATION@@"
 BATCH = r"b(?:[0-9]{6}|[0-9]{10})"
 MSG = r"msg_[0-9a-f]{12}"
 LOGIN = HERE / "item07/login.json"
+BOOKINGS = BASE / "jobs/bookings.json"
 LF_MANAGEMENT = Path("@@PLACE_DEV_SLOT_HOME@@").parent / "lf-dev/management/state.json"
 APPROVAL = 12 * 3600     # Tailscale lets logins pass this long after the owner approves one.
 DAILY_LIMIT = 300
@@ -448,6 +449,10 @@ def resource_metrics(report, now):
         result["nodeb_gpu_percent" + label] = load
         result["nodeb_vram_used_bytes" + label] = used
         result["nodeb_vram_total_bytes" + label] = capacity
+    if "devslot_bypass" in report:
+        bypass = report["devslot_bypass"]
+        if type(bypass) is int and 0 <= bypass < 2**63:
+            result["nodeb_devslot_test_bypass_seconds"] = bypass
     return result
 
 
@@ -491,9 +496,10 @@ def resources(cache, now, collect=None):
     result = resource_metrics(row, observed)
     raw_detail = row.pop("detail", None)
     # Cache only the validated numeric output, never arbitrary remote fields.
-    require(set(row) <= {"at", "cpu", "gpu", "memory", "disks", "uptime", "load", "paging"})
+    require(set(row) <= {"at", "cpu", "gpu", "memory", "disks", "uptime", "load", "paging", "devslot_bypass"})
     for key, needed in (("uptime", "nodeb_uptime_seconds"), ("load", 'nodeb_load{minutes="1"}'),
-                        ("paging", 'nodeb_swap_pages_total{direction="in"}')):
+                        ("paging", 'nodeb_swap_pages_total{direction="in"}'),
+                        ("devslot_bypass", "nodeb_devslot_test_bypass_seconds")):
         if needed not in result:
             row.pop(key, None)
     atomic(cache, json.dumps(row, allow_nan=False).encode())
@@ -529,6 +535,30 @@ if p.read_bytes() != data:
 """
 
 
+def bookings_closing(now, path=None):
+    """Closing original-entrance registrations from Mac jobs/bookings.json -> {metric: first_seen_epoch}."""
+    row = optional(path or BOOKINGS, (0o400, 0o600))
+    try:
+        require(-20 <= now - integer(row.get("at")) <= 900)
+        closing = row.get("closing")
+        require(type(closing) is dict)
+    except ERRORS:
+        return {}
+    result = {}
+    for name, since in closing.items():
+        if type(name) is not str or not name:
+            continue
+        try:
+            started = integer(since)
+            require(started <= now + 5)
+        except ERRORS:
+            continue
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:128] or "unknown"
+        key = f'nodeb_bookings_closing_since_seconds{{registration="{safe}"}}'
+        result[key] = min(result[key], started) if key in result else started
+    return result
+
+
 def snapshot(now, cache):
     m = {"renewal_healthy": 0, "nodeb_ok": 0}
     m.update(inspection(now))
@@ -547,6 +577,7 @@ def snapshot(now, cache):
             detail = optional(cache.with_name("nodeb-detail.json"))
             m.update(nodeb_ops.detail_metrics(detail, config, int(time.time())))
     m.update(login(now))
+    m.update(bookings_closing(now))
     blocked = optional(LF_MANAGEMENT).get("admin_blocked")
     for reason in ("route_changed", "budget_exhausted", "budget_invalid"):
         m[f'lf_management_blocked{{reason="{reason}"}}'] = int(reason == blocked)

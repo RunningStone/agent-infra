@@ -35,16 +35,18 @@ class EvalSide(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.file, self.group = Path(t.name)/"dev-occupancy.json", Path(t.name)/"app.slice/lf-dev-seat.service"
         self.group.mkdir(parents=True)
+        short_root = Path(t.name).resolve()/"nodeb-eval"
+        (short_root/"runs").mkdir(parents=True, mode=0o700)
         self.idle, self.lock = list(range(12)), Mock()
         self.said, self.budget = None, Mock(refusal=lambda *a, **k: self.said)
-        device = SimpleNamespace(st_dev=1)
+        self.device = SimpleNamespace(st_dev=(short_root/"runs").stat().st_dev)
         self.booking = dict(unrealized_memory=0, unrealized_root=0, unrealized_data=0, unrealized_cores=0, io_ceiling_pct=80,
                             until=time.time()+600, peer_clearance="clear")
         provider = light.EvalLight(pool, light.CORES, self.file, lambda: "a"*64, group=self.group)
         for scope in (patch.dict(sys.modules, trial_budget=self.budget), patch.object(dev_hooks, "site", return_value=provider),
                       patch.multiple(site_pool, assert_locked=self.lock, pinned_digest=lambda: "a"*64, long_gate=Mock(),
                                      sibling_set=lambda n: {n % 12, n % 12+12}, booked=lambda _: dict(self.booking), facts=lambda _: self.facts(),
-                                     directory=lambda p: SimpleNamespace(stat=lambda: device), Path=lambda p: SimpleNamespace(stat=lambda: device))):
+                                     SHORT_ROOT=short_root, Path=lambda p: SimpleNamespace(stat=lambda: self.device))):
             scope.__enter__()
             self.addCleanup(scope.__exit__, None, None, None)
         site_pool._lock.owner = object()
@@ -76,7 +78,7 @@ class EvalSide(unittest.TestCase):
     def long(self, cores, phase="arm", **scope):
         verified = dict(run="eval-long-001", limits=dict(cpus=len(cores), memory_mib=1024, disk_mib=1024)), None, dict(return_by=0), "b"*64
         reserve = dict(dict(cores=cores, protected_threads=[], exclusive_scope="cores"), **scope)
-        data, job = SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=1)), "submit@submit#8.0#99"
+        data, job = SimpleNamespace(stat=lambda: self.device), "submit@submit#8.0#99"
         observed, state, others = site_pool.long_sample(verified, reserve, data, phase, job)
         return site_pool.long_fit(verified, reserve, dict(self.booking), observed, data, phase, job, [], dict(gaps=[]), sample=(state, others))["gaps"]
 

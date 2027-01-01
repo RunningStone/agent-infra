@@ -29,13 +29,13 @@ def fsync_parent(path):
 def managed_directory(path):
     info = path.lstat()
     require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
-            and info.st_uid == os.geteuid() == 501 and not info.st_mode & 0o022,
+            and info.st_uid == os.geteuid() == int("@@MAC_OPERATOR_UID@@") and not info.st_mode & 0o022,
             "trusted native gate directory")
 
 
 def managed_file(path, limit, modes):
     info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == 501 and info.st_nlink == 1
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == int("@@MAC_OPERATOR_UID@@") and info.st_nlink == 1
             and stat.S_IMODE(info.st_mode) in modes and 0 < info.st_size <= limit,
             "sealed admission file ownership")
     return path.read_bytes()
@@ -62,7 +62,7 @@ def entry_stop(go, cause):
         fsync_parent(marker)
     except FileExistsError:
         existing = marker.lstat()
-        require(stat.S_ISREG(existing.st_mode) and existing.st_uid == 501 and existing.st_nlink == 1
+        require(stat.S_ISREG(existing.st_mode) and existing.st_uid == int("@@MAC_OPERATOR_UID@@") and existing.st_nlink == 1
                 and stat.S_IMODE(existing.st_mode) in {0o400, 0o600} and existing.st_size <= 4096,
                 "existing entry STOP marker")
     return str(marker)

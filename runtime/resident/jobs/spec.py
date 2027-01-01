@@ -199,6 +199,10 @@ def place(s, catalogue, now):
         name, limit, mine = f"{lane['site']} {lane['name']}", lane["limits"], []
         if s["environment"] not in lane["environments"]:
             mine.append(f"environment {s['environment']} is not installed there")
+        if (lane["site"], lane["name"]) == ("NODEB", "short") and r["memory_mib"] > 24576:
+            lock = env.get("NODEB", {}).get("lock")
+            if s["environment"] != "@@SCORE_ENV@@" or not lock or lock.get("main") != "physical-score.lock":
+                mine.append("over 24576 MiB requires the scoring environment and its main lock")
         if s["team"] not in lane["teams"]:
             mine.append(f"team {s['team']} is not admitted there")
         mine += [f"{field} {r[field]}, at most {limit[field]}" for field in ("cpus", "memory_mib", "disk_mib") if r[field] > limit[field]]

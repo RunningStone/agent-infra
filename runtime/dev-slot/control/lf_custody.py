@@ -73,10 +73,10 @@ class Custody:
         return ticket if bound and not gone else None
 
     def verify_base(self,c,sha):
-        from long_short.short_policy import short_only
+        from long_short.short_policy import current_short
         import long_policy
         t=self.eval_ticket(c)
-        baseline=short_only()
+        baseline=current_short()
         approved=baseline if t is None else long_policy.hold(baseline,baseline,t)
         return digest(approved)==sha
 

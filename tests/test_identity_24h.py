@@ -1,5 +1,6 @@
 """24 小时凭据：什么时候换、换不成怎么办、各处的上限是不是同一个数。用真的续期循环和真的时刻表，签发、切换、登录和时钟是替身，不连任何机器。"""
-from tests.runtime_fixture import RUNTIME
+import ast
+from tests.runtime_fixture import CONSTANTS, RUNTIME
 import json
 import re
 import subprocess
@@ -98,7 +99,7 @@ class World:
         """The early question whether NODEB lets us in."""
         self.log.append(("asked", self.clock.at))
         good = self.login(self.clock.at)
-        return types.SimpleNamespace(returncode=0 if good else 255, stdout=b"1010\n" if good else b"")
+        return types.SimpleNamespace(returncode=0 if good else 255, stdout=(CONSTANTS["REMOTE_OPERATOR_UID"] + "\n").encode() if good else b"")
 
     def available(self, scope, where, trigger, until, stop, cancelled):
         if (where/"CANCEL-STAGE").exists():
@@ -309,7 +310,17 @@ class ShortJobs(Case):
         self.assertTrue(DAY+1420 < first <= DAY+3600)
         self.assertEqual({run.hour(DAY+n) for n in range(0, 600, 7)}, {first})
         self.assertGreater(run.hour(DAY+3000), DAY+3000+1420)
-        self.assertIn("self.end = min(end, self.hour(now), sealed.activation(plan, now) - RENEWAL_ROOM)\n        return self.end, active, plan", text)
+
+        coordinator = next(node for node in ast.parse(text).body if isinstance(node, ast.ClassDef) and node.name == "Coordinator")
+        timebox = next(node for node in coordinator.body if isinstance(node, ast.FunctionDef) and node.name == "timebox")
+        writes = [node for node in ast.walk(timebox) if isinstance(node, ast.Attribute) and node.attr == "end"
+                  and isinstance(node.value, ast.Name) and node.value.id == "self" and isinstance(node.ctx, (ast.Store, ast.Del))]
+        self.assertEqual(len(writes), 1, "timebox must set self.end once")
+        formula, = [node for node in timebox.body if isinstance(node, ast.Assign) and writes[0] in node.targets]
+        self.assertEqual(ast.unparse(formula.value), "min(end, self.hour(now), renewal_end)")
+        result = timebox.body[-1]
+        self.assertIsInstance(result, ast.Return)
+        self.assertEqual(ast.unparse(result.value), "(self.end, active, plan)")
 
 
 class OneNumber(Case):

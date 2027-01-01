@@ -134,7 +134,10 @@ class Hand(unittest.TestCase):
                 text = path.read_text("utf-8") + {"long_resources.py": MACHINE, "site_adapter.py": DOCKER, "protected_io.py": SAVE}.get(name, "")
                 if name == "site_pool.py" and self.OLDER and "cfd_gap" in text:
                     text += "\ndel HEAVY, cfd_gap\n"
-                text = text.replace("@@NODEB_HOME@@", str(self.home)).replace("@@NODE_B_HOME@@", str(self.home)).replace("UID = 1010", f"UID = {os.getuid()}")
+                text = text.replace("@@NODEB_HOME@@", str(self.home)).replace("@@NODE_B_HOME@@", str(self.home))
+                # The subprocess owns the mock lock. Resolve its UID there, even under host simulation.
+                if name == "long_resources.py":
+                    text += "\nUID = _os.getuid()\n"
                 (self.gen / place / name).write_text(text, "utf-8")
                 (self.gen / place / name).chmod(0o400)
 
@@ -434,6 +437,25 @@ class Way(Hand):
             settings.write_text(text)
             got, said = self.run_it(tool=copy / "recovery/remote_bookings.py")
             self.assertEqual((got, "配置里没有可用的协调编号和磁盘上限" in said), (code, code == 10), said)
+
+    def test_closing_registration_is_counted_and_cleared(self):
+        self.put("a", **self.RUNS, **self.unit(name="a.service", anon=4 * GIB))
+        shutil.rmtree(self.home / "cgroup/user/a.service")
+        b_unit = self.unit(name="b.service", anon=4 * GIB)
+        (self.home / "cgroup/user/b.service/cgroup.events").write_text("populated 0\n")
+        self.put("b", **self.RUNS, **b_unit)
+        code, said = self.run_it("--go", GO)
+        self.assertEqual(code, 0, said)
+        self.assertIn("等销账，全扣", said)
+        self.assertIn("备注 等销账：a，从", said)
+        self.assertEqual(self.table()["unrealized_memory"], 20 * GIB)
+        self.assertTrue((self.gen / "jobs/bookings-closing.json").exists())
+        (self.d / "a.json").unlink()
+        (self.d / "b.json").unlink()
+        self.hand_made(ago=1300)
+        code, said = self.run_it("--go", GO)
+        self.assertEqual((code, self.table()["unrealized_memory"]), (0, 0), said)
+        self.assertFalse((self.gen / "jobs/bookings-closing.json").exists())
 
 
 def load_tests(loader, tests, pattern):

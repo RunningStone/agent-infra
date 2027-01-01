@@ -12,11 +12,11 @@ from pathlib import Path
 
 HOME = Path.home()
 ENDS = {
-    "mac": dict(uid=501, root=HOME/"@@GUEST_BROKER_DOTDIR@@", code="broker-code/broker.py", state="state", unit="@@NAMESPACE@@-prod-mac-broker-v2",
+    "mac": dict(uid=int("@@MAC_OPERATOR_UID@@"), root=HOME/"@@GUEST_BROKER_DOTDIR@@", code="broker-code/broker.py", state="state", unit="@@NAMESPACE@@-prod-mac-broker-v2",
                 cpu="5%", memory="96M", docker=["/usr/bin/docker", "--host", "unix:///run/docker.sock"],
                 gate="@@NAMESPACE_UPPER@@Admission = FALSE\n@@NAMESPACE_UPPER@@AdmissionUntil = 0\n"),
-    "nodeb": dict(uid=1010, root=HOME/"@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb", code="code/broker.py", state=".", unit="@@NAMESPACE@@-prod-nodeb-broker-v1",
-                 cpu="10%", memory="64M", docker=[str(HOME/"@@REMOTE_ROOTLESS_DOCKER_REL@@"), "--host", "unix:///run/user/1010/docker.sock"],
+    "nodeb": dict(uid=int("@@REMOTE_OPERATOR_UID@@"), root=HOME/"@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb", code="code/broker.py", state=".", unit="@@NAMESPACE@@-prod-nodeb-broker-v1",
+                 cpu="10%", memory="64M", docker=[str(HOME/"@@REMOTE_ROOTLESS_DOCKER_REL@@"), "--host", "unix:///run/user/@@REMOTE_OPERATOR_UID@@/docker.sock"],
                  gate="@@NAMESPACE_UPPER@@Admission = FALSE\n@@NAMESPACE_UPPER@@AdmissionUntil = 0\n@@NAMESPACE_UPPER@@RunId = UNDEFINED\n@@NAMESPACE_UPPER@@JobGlobalId = UNDEFINED\n@@NAMESPACE_UPPER@@Cluster = -1\n"),
 }
 STOPPED = False

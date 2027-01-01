@@ -13,12 +13,31 @@ import secrets
 import socket
 import struct
 import time
+import unicodedata
 
 import cgroups
 from takt_pod import OVER, Unavailable
 
 MIB = 1 << 20
 RETRY, TIMEOUT, OOM = 75, 124, 137
+NOTE_KEYS = frozenset({"op", "v", "kind", "label", "why", "command"})
+NOTE_LIMITS = (("label", 40), ("why", 120), ("command", 300))
+
+
+def clean_text(value, limit):
+    return "".join(ch for ch in value if unicodedata.category(ch)[0] != "C")[:limit]
+
+
+def clean_note(message):
+    if (type(message) is not dict or set(message) != NOTE_KEYS or message.get("op") != "note"
+            or type(message.get("v")) is not int or message["v"] != 1
+            or type(message.get("kind")) is not str or message["kind"] not in ("routed", "missed")
+            or not all(type(message.get(k)) is str for k, _ in NOTE_LIMITS)):
+        return None
+    return {
+        "kind": message["kind"],
+        **{k: clean_text(message[k], limit) for k, limit in NOTE_LIMITS},
+    }
 
 
 def peer(writer):
@@ -66,6 +85,8 @@ class Broker:
         self.public_path, self.private_path = str(public), str(private)
         self.attempts, self.queue, self.patience, self.grace = attempts, queue, patience, grace
         self.commands, self.records, self.closed_why = {}, [], None
+        self.notes, self.note_counts, self.note_limit = [], {"routed": 0, "missed": 0}, 200
+        self.note_seen = set()
         self.servers, self.lingering, self.direct, self.stuck = [], [], 0, False
         self.last_activity = time.time()
 
@@ -105,6 +126,8 @@ class Broker:
         message = await asyncio.wait_for(receive(reader), 10) or {}
         if message.get("op") == "join" and branch == "agents":
             return self.join(pid, message.get("token"), writer)
+        if message.get("op") == "note":
+            return await self.take_note(branch, message, writer, pid=pid)
         if message.get("op") != "run":
             return None
         if branch == "jobs":
@@ -164,6 +187,27 @@ class Broker:
         command.phase = "running"
         send(writer, ev="ok")
         return command.events.put_nowait(("joined", command.turn, pid))
+
+    async def take_note(self, branch, message, writer, pid=None):
+        """只收步骤里发来的改写/漏判说明，不占名额、不改 closed_why、不推迟空闲归还。"""
+        try:
+            if branch not in ("agents", "jobs"):
+                return None
+            note = clean_note(message)
+            if note is None:
+                return None
+            dedup = (pid, note["kind"], note["command"]) if pid is not None else None
+            if dedup is None or dedup not in self.note_seen:
+                if dedup is not None and len(self.note_seen) < 4096:
+                    self.note_seen.add(dedup)
+                self.note_counts[note["kind"]] += 1
+                if len(self.notes) < self.note_limit:
+                    self.notes.append({"at": time.time(), **note})
+            send(writer, ev="noted")
+            await writer.drain()
+        except Exception:
+            pass
+        return None
 
     # ---- takt 作业来的 ----
 

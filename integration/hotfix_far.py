@@ -54,6 +54,19 @@ class Away(Refused):
     """No answer from remote host. What it was asked to do may have been done."""
 
 
+def ssh(values, argv, data=b"", patience=PATIENCE, *, strict=False):
+    command = cutover_plan.ssh(values, argv)
+    if strict:
+        command[1:1] = ["-T", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes", "-oUpdateHostKeys=no"]
+    try:
+        done = subprocess.run(command, input=data, capture_output=True, timeout=patience)
+    except subprocess.TimeoutExpired:
+        raise Away(f"{sites.current.remote.upper()} 没有回答，登录可能在等主人批准") from None
+    if done.returncode == 255:
+        raise Away(f"连不上 {sites.current.remote.upper()}：" + done.stderr.decode(errors="replace").strip()[-200:])
+    return done
+
+
 class Far:
     def __init__(self, values, folder, table):
         self.values, self.folder, self.table = values, folder, table
@@ -69,13 +82,7 @@ class Far:
         return self.table["rows"]
 
     def ssh(self, argv, data=b"", patience=PATIENCE):
-        try:
-            done = subprocess.run(cutover_plan.ssh(self.values, argv), input=data, capture_output=True, timeout=patience)
-        except subprocess.TimeoutExpired:
-            raise Away(f"{self.label} 没有回答，登录可能在等主人批准") from None
-        if done.returncode == 255:
-            raise Away(f"连不上 {self.label}：" + done.stderr.decode(errors="replace").strip()[-200:])
-        return done
+        return ssh(self.values, argv, data, patience)
 
     def installed(self):
         """Read-only: every new file is there, and the paper that the remote installer leaves when it is through."""

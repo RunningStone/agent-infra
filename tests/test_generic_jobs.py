@@ -104,7 +104,8 @@ class Base(unittest.TestCase):
         self.R.survey = lambda q: {"cores": list(range(q["cpus"])), "peer_clearance": "msg_" + "c" * 12, "same_device": True, "memory_free_mib": 30000, "full": None, "at": int(time.time())}
         self.R.VERBS["survey"] = self.R.survey
         self.at_lock, self.seats = [], set                         # what happens on taking team-alpha's lock; the threads of a development seat
-        self.R.site_pool = lambda: types.SimpleNamespace(transaction=self.locked, seat_now=lambda: self.seats(), sibling_set=lambda n: {n, n + 12})
+        self.R.site_pool = lambda: types.SimpleNamespace(transaction=self.locked, seat_now=lambda: self.seats(),
+                                                        sibling_set=lambda n: {n, n + 12}, exclusive_short_gap=lambda: None)
         self.R.VERBS["bookings"] = lambda q: {"state": "kept", "again_at": int(time.time()) + 180}
         (self.mac / "jobs/bookings.json").unlink(missing_ok=True)
         self.R.stage = lambda run: self.top / "stages" / run / "case"
@@ -1124,7 +1125,8 @@ class ShortLane(Base):
             """已封存的那一层里，碰真机器的几步。"""
             def __init__(one, run):
                 one.run, one.path, one.room = run, test.short / "runs" / run, test.short / "runs"
-                one.o, one.a, one.scope, one.contract, one.resident = test.order[run], {"not_after": test.not_after}, {"run": run}, "c", None
+                one.o = {"limits": {"cpus": 1, "memory_mib": 512, "disk_mib": 256, "seconds": 120}, **test.order[run]}
+                one.a, one.scope, one.contract, one.resident = {"not_after": test.not_after}, {"run": run}, "c", None
                 one.live = {"lock": lambda path, uid, name: os.open(path / name, os.O_RDWR | os.O_CREAT, 0o600)}
                 one.submitting, one.withdrawing, one.arming, one.peers = False, None, None, []
                 scope["LIVE"][run] = one
@@ -1190,11 +1192,12 @@ class ShortLane(Base):
             return {"run": data["run"], "observing": True}
         nothing = lambda *_: None
         scope = {**shared, "__file__": str(self.short / "code/lane.py"), "sealed": sealed, "ADMIN": self.mac / "supervisor-retry-02", "LIVE": {}, "AFTER_A2": "after-a2", "ask_site": nodeb, "between_renewals": nothing,
+                 "expanded_cutoff": nothing,
                  "peer_lane": types.SimpleNamespace(current=nothing, peers=types.SimpleNamespace(require_releasable=nothing, seat_notice=nothing)),
                  "short": types.SimpleNamespace(engine=nothing, authorize=lambda *_: {"window": "after-a2"}), "HeldAfterStart": type("HeldAfterStart", (ValueError,), {}),
                  "FAILURES": (OSError, ValueError, KeyError, TypeError), "phase_switch": self.J.phase_switch}
         sealed.Coordinator = Fake
-        picked(self.short / "code/lane.py", ("site", "keep", "held_back", "NATIVE", "hand_back", "NotStarted", "Started", "begin", "ask_start", "ask_began"), self.MINE, scope)
+        picked(self.short / "code/lane.py", ("site", "keep", "held_back", "NATIVE", "hand_back", "SubmissionDeferred", "NotStarted", "Started", "begin", "ask_start", "ask_began"), self.MINE, scope)
         scope["Coordinator"].timebox = lambda one, now: Fake.timebox(one, now)
         sealed.site, sealed.save, sealed.batch_policy = scope["site"], scope["keep"], lambda: {"orders": [{"run": run, "key": "k"} for run in self.listed if run in self.order]}
         lane = types.SimpleNamespace(**{name: scope[name] for name in ("Coordinator", "held_back", "FAILURES", "HeldAfterStart")}, sealed=sealed, LEGACY09_RUN="old",
@@ -2163,6 +2166,26 @@ class Replaced(Base):
             self.assertEqual((row["ok"], row["reason"], row["leftovers"]), (False, words, [old.name + " 没有改回去：换签断在两份都在，要由人看哪份算数" for old in left]))
             self.assertAlmostEqual(row["again_at"] - row["at"], 30 if command is fails else 180, delta=2)
 
+    def test_bookings_persists_and_clears_closing_state(self):
+        since = int(time.time()) - 1200
+        first = self.on_the_mac(lambda: {"state": "written", "again_at": int(time.time()) + 180, "closing": {"job-a": since}})
+        self.assertEqual((first["ok"], first["closing"]), (True, {"job-a": since}))
+
+        path = self.mac / "jobs/bookings.json"
+        def broken(_q):
+            raise OSError("ssh down")
+        self.R.VERBS["bookings"] = broken
+        with mock.patch.object(self.J.time, "time", lambda: first["again_at"] + 5):
+            self.J.bookings()
+        failed = json.loads(path.read_bytes())
+        self.assertEqual((failed["ok"], "ssh down" in failed["reason"], failed["closing"]), (False, True, {"job-a": since}))
+
+        self.R.VERBS["bookings"] = lambda _q: {"state": "written", "again_at": int(time.time()) + 180, "closing": {}}
+        with mock.patch.object(self.J.time, "time", lambda: failed["again_at"] + 5):
+            self.J.bookings()
+        cleared = json.loads(path.read_bytes())
+        self.assertEqual((cleared["ok"], cleared["closing"]), (True, {}))
+
     def test_left_as_it_is_while_somebody_has_stopped_it(self):
         """停令在：有残留，定时恢复和同号签票都不动；没有残留，签票和没有停令时一样。撤掉以后，两条路都照常。"""
         for _ in self.each():
@@ -2225,7 +2248,8 @@ class Replaced(Base):
                 self.assertEqual(len(second), 1)
             with self.on_nodeb():
                 import site_pool
-                taken = types.SimpleNamespace(transaction=site_pool.transaction, seat_now=set, sibling_set=lambda n: {n, n + 12})
+                taken = types.SimpleNamespace(transaction=site_pool.transaction, seat_now=set,
+                                              sibling_set=lambda n: {n, n + 12}, exclusive_short_gap=lambda: None)
                 with mock.patch.object(self.R, "site_pool", lambda: taken), self.renames(halfway):
                     self.R.seal(dict(run=self.job.run, lane=self.lane, papers={name: text.decode("ascii") for name, text in self.first.items()}))
                     second[0].join(20)

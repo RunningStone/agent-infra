@@ -159,6 +159,30 @@ class PreviewWatch(unittest.TestCase):
         self.assertEqual(self.sent[0]["startsAt"], first_start)
         self.assertEqual(self.minute(7), [])
 
+    def test_nodeb_bookings_alert_includes_truncated_reason_and_ignores_closing_when_ok(self):
+        self.health(START)
+        (self.home.parent / "jobs/bookings.json").write_text(json.dumps(dict(
+            ok=True, at=START, again_at=START + 180, closing={"job-a": START - 3600})))
+        self.assertEqual((self.minute(0), self.minute(1)), ([], []))
+
+        reason = "orig-unit\n  swapped: " + "x" * 420
+        for n in range(2, 9):
+            self.health(START + 60 * n)
+            (self.home.parent / "jobs/bookings.json").write_text(json.dumps(dict(
+                ok=False, at=START + 60 * n, again_at=START + 60 * n + 30, reason=reason)))
+            self.minute(n)
+        summary = self.sent[0]["annotations"]["summary"]
+        expected = " ".join(reason.split())[:200]
+        self.assertIn(expected, summary)
+        self.assertNotIn("x" * 201, summary)
+
+        path = self.home.parent / "jobs/bookings.json"
+        for text, snippet in (("{", "JSONDecodeError"), ("[]", "not a JSON object")):
+            path.write_text(text)
+            self.assertIn(snippet, self.space["bookings_reason"](START))
+        path.unlink()
+        self.assertIn("FileNotFoundError", self.space["bookings_reason"](START))
+
     def test_akmatori_investigation_fails_when_running_over_30_minutes(self):
         self.health(START)
         # 不超过 30 分钟（1800 秒）不报警

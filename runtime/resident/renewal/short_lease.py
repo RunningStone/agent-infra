@@ -11,9 +11,9 @@ import time
 
 GEN = "@@GENERATION@@"
 SITE = {
-    "mac": (501, Path("@@GUEST_HOME@@/@@GUEST_BROKER_DOTDIR@@/state/profile.json"),
+    "mac": (int("@@MAC_OPERATOR_UID@@"), Path("@@GUEST_HOME@@/@@GUEST_BROKER_DOTDIR@@/state/profile.json"),
             "@@NAMESPACE@@-prod-mac-broker-v2.service", Path("@@GUEST_HOME@@/@@GUEST_BROKER_DOTDIR@@/broker-code/broker.py")),
-    "nodeb": (1010, Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@")/GEN/"nodeb/profile.json",
+    "nodeb": (int("@@REMOTE_OPERATOR_UID@@"), Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@")/GEN/"nodeb/profile.json",
              "@@NAMESPACE@@-prod-nodeb-broker-v1.service", Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@")/GEN/"nodeb/code/broker.py"),
 }
 CTRL = "/usr/bin/systemctl"

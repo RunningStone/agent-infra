@@ -117,13 +117,14 @@ def look(b, now):
             why.append(f"有 16 GiB 及以上的票已签、还能起跑，这一版不会替它查{PEER_LABEL}的来信。等它起跑，或过了最晚起跑时刻：" + "、".join(heavy))
     ask(b.ours, now)
     b.OriginalEntrance = Kept
-    counted = ask(b.promised, now)
+    counted = ask(b.collect if hasattr(b, "collect") else b.promised, now)
     if not settings or not counted:
-        return types.SimpleNamespace(why=why, lines=lines, raw=raw, old=old, fresh=fresh, new=None)
-    total, _, remarks = counted
+        return types.SimpleNamespace(why=why, lines=lines, raw=raw, old=old, fresh=fresh, new=None, closing={})
+    total, _, remarks, *rest = counted
+    closing = rest[0] if rest else {}
     lines.append("原入口的登记里在跑的、已承诺的，" + (f"{len(claims)} 份：" if claims else "一份也没有"))
     for one in claims:
-        used = "实占读不到，全扣" if one["used"] is None else f"实占 {one['used'] // b.MIB} MiB，还要扣 {max(one['memory'] - one['used'], 0) // b.MIB} MiB"
+        used = "等销账，全扣" if one.get("closing") else ("实占读不到，全扣" if one["used"] is None else f"实占 {one['used'] // b.MIB} MiB，还要扣 {max(one['memory'] - one['used'], 0) // b.MIB} MiB")
         disk = f"磁盘没写，按 {b.DISK // b.MIB} MiB" if one["disk_mib"] is None else f"磁盘登记 {one['disk_mib']} MiB"
         cores = sorted(n for n in one["threads"] if n < b.CORES)
         lines.append(f"  {one['name']}：内存登记 {one['memory'] // b.MIB} MiB，{used}；{disk}；核 {','.join(map(str, cores)) or '没有'}")
@@ -138,7 +139,7 @@ def look(b, now):
                   unrealized_cores=f"登记的核里眼下闲着的：{','.join(map(str, sorted(idle & named))) or '没有'}。现在量到闲着的核：{','.join(map(str, sorted(idle))) or '没有'}",
                   io_ceiling_pct="仓库里的 bookings.json", peer_clearance="仓库里的 bookings.json，长期协调编号，不从旧表抄")
     lines += ["算出来的表：", *(f"  {name} = {new[name]}  ← {source[name]}" for name in b.FIELDS), "我们自己的票不写进表：核对余量的程序自己会加上，再写就算了两遍"]
-    return types.SimpleNamespace(why=why, lines=lines, raw=raw, old=old, fresh=fresh, new=new)
+    return types.SimpleNamespace(why=why, lines=lines, raw=raw, old=old, fresh=fresh, new=new, closing=closing)
 
 
 def put(b, seen, go):
@@ -159,6 +160,8 @@ def put(b, seen, go):
         return REFUSED
     b.save(b.WRITTEN, dict(sha256=b.digest(b.encode(seen.new)), at=now, go=go), replace=True)
     b.need(b.booked(False) == seen.new, "写下去的表，NODEB 上装的程序读回来不能用")
+    if hasattr(b, "save_closing"):
+        b.save_closing(seen.closing)
     again = f"最早 {clock(now + b.EVERY)}，最晚 {clock(now + b.VALID)} UTC 以前"
     print(f"写好了，NODEB 上装的程序读过，能用。有效到 {clock(now + b.VALID)} UTC，到点就断。还要用，{again}再跑一次")
     return OK

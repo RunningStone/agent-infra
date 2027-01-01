@@ -1,5 +1,5 @@
 """Review the actual Submit identity and switch only the per-job HOLD exception.
-Run inside the original queue lock. The r4 short-only preimage and transforms are immutable.
+Run inside the original queue lock. The post-A2 short baseline includes the installed duration ceiling.
 """
 import dev_hooks as dev
 import os
@@ -14,7 +14,7 @@ from long_ticket import digest
 from long_policy import hold
 from protected_io import save
 from long_short import cut
-from long_short.short_policy import short_only
+from long_short.short_policy import current_short
 
 
 def own(record):
@@ -26,10 +26,10 @@ def own(record):
 class Limits:
     def __init__(self, transport):
         self.call=transport
-        self.base=short_only()
+        self.base=current_short()
 
     def component(self,t):
-        return self.base if t is None else hold(self.base,short_only(),t)
+        return self.base if t is None else hold(self.base,self.base,t)
 
     def image(self,t):
         return dev.compose(self.component(t),dev.carried(self.call(["/bin/cat",cut.LOCAL])))

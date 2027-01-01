@@ -12,23 +12,61 @@
   "batch-solver": {
    "NODEB": {
     "path": "/usr/local/bin:/usr/bin:/bin",
-    "readonly": [["@@NODE_B_HOME@@/work/toolchains/solver", "/opt/solver"]],
-    "variables": {"OMP_NUM_THREADS": "1"},
+    "readonly": [
+     [
+      "@@NODE_B_HOME@@/work/toolchains/solver",
+      "/opt/solver"
+     ]
+    ],
+    "variables": {
+     "OMP_NUM_THREADS": "1"
+    },
     "lock": null,
     "huge_pages": true
    }
   },
   "mac-linux-python3": {
    "Mac": {}
+  },
+  "score-example": {
+   "NODEB": {
+    "path": "/usr/local/bin:/usr/bin:/bin",
+    "readonly": [],
+    "variables": {},
+    "lock": {
+     "folder": "@@NODE_B_HOME@@/work/scoring",
+     "main": "physical-score.lock",
+     "files": {
+      "physical-score.lock": [
+       1,
+       2,
+       3
+      ]
+     }
+    },
+    "huge_pages": true
+   }
   }
  },
  "lanes": [
   {
    "site": "NODEB",
    "name": "short",
-   "limits": {"cpus": 4, "memory_mib": 24576, "disk_mib": 4096, "seconds": 1040},
-   "environments": ["linux-python3", "batch-solver"],
-   "teams": ["team-alpha", "team-beta"],
+   "limits": {
+    "cpus": 4,
+    "memory_mib": 40960,
+    "disk_mib": 16384,
+    "seconds": 1800
+   },
+   "environments": [
+    "linux-python3",
+    "batch-solver",
+    "score-example"
+   ],
+   "teams": [
+    "team-alpha",
+    "team-beta"
+   ],
    "overhead_seconds": 160,
    "receives": true,
    "return_each_bytes": 268435456,
@@ -37,9 +75,20 @@
   {
    "site": "NODEB",
    "name": "long",
-   "limits": {"cpus": 4, "memory_mib": 15360, "disk_mib": 16384, "seconds": 82800},
-   "environments": ["linux-python3", "batch-solver"],
-   "teams": ["team-alpha", "team-beta"],
+   "limits": {
+    "cpus": 4,
+    "memory_mib": 15360,
+    "disk_mib": 16384,
+    "seconds": 82800
+   },
+   "environments": [
+    "linux-python3",
+    "batch-solver"
+   ],
+   "teams": [
+    "team-alpha",
+    "team-beta"
+   ],
    "overhead_seconds": 1860,
    "receives": true,
    "return_each_bytes": 268435456,
@@ -48,9 +97,19 @@
   {
    "site": "Mac",
    "name": "mac-1",
-   "limits": {"cpus": 1, "memory_mib": 1024, "disk_mib": 4096, "minutes": 240},
-   "environments": ["mac-linux-python3"],
-   "teams": ["team-alpha", "team-beta"],
+   "limits": {
+    "cpus": 1,
+    "memory_mib": 1024,
+    "disk_mib": 4096,
+    "minutes": 240
+   },
+   "environments": [
+    "mac-linux-python3"
+   ],
+   "teams": [
+    "team-alpha",
+    "team-beta"
+   ],
    "overhead_seconds": 120,
    "receives": false,
    "return_each_bytes": 268435456,

@@ -9,7 +9,7 @@ import sys
 import time
 
 GEN = "@@GENERATION@@"
-HOSTS = {"mac": (501, "@@MAC_HOME@@"), "nodeb": (1010, "@@NODEB_HOME@@")}
+HOSTS = {"mac": (int("@@MAC_OPERATOR_UID@@"), "@@MAC_HOME@@"), "nodeb": (int("@@REMOTE_OPERATOR_UID@@"), "@@NODEB_HOME@@")}
 
 
 async def ready(site, deadline):

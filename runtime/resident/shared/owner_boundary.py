@@ -134,7 +134,7 @@ def persistent_writes(mount_lines, visible=visible_mount):
 
 def verify_paths(stage, receipt, outside):
     need(socket.gethostname().split(".", 1)[0] == "nodeb"
-         and os.getuid() == os.geteuid() == 1010 and os.getgid() == os.getegid() == 1011,
+         and os.getuid() == os.geteuid() == int("@@REMOTE_OPERATOR_UID@@") and os.getgid() == os.getegid() == int("@@REMOTE_OPERATOR_GID@@"),
          "original host and DAC identity")
     with open("/proc/self/status", encoding="ascii") as stream:
         state = dict(line.split(":", 1) for line in stream if ":" in line)
@@ -158,10 +158,10 @@ def verify_paths(stage, receipt, outside):
         need(os.statvfs(path).f_flag & os.ST_RDONLY, "expected an immutable bind")
     stage_stat = os.lstat(stage)
     need(stat.S_ISDIR(stage_stat.st_mode) and stat.S_IMODE(stage_stat.st_mode) == 0o700
-         and stage_stat.st_uid == 1010 and stage_stat.st_gid == 1011
+         and stage_stat.st_uid == int("@@REMOTE_OPERATOR_UID@@") and stage_stat.st_gid == int("@@REMOTE_OPERATOR_GID@@")
          and not os.statvfs(stage).f_flag & os.ST_RDONLY and not os.path.lexists(stage / "case"),
          "original exclusive write domain and clean case")
-    for path in ("/run/user/1010/bus", "/run/user/1010/docker.sock", CONTROL / "transport"):
+    for path in ("/run/user/@@REMOTE_OPERATOR_UID@@/bus", "/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock", CONTROL / "transport"):
         need(not os.path.lexists(path), "operator control plane visible inside the payload unit")
 
 

@@ -68,6 +68,27 @@ class Light(unittest.TestCase):
         self.assertEqual((b.run, b.cores, b.memory, b.reflected, v["protected_threads"]), (run, cores, 16512 << 20, (0, 0, 0), rest))
     job = dict(run="lf-seat-000001", phase="ACTIVE", threads=[0, 2, 4, 5, 12, 14, 16, 17])
 
+    def test_exclusive_requires_a_readable_empty_list_and_empty_group(self):
+        self.group(0)
+        self.put([], at=400)
+        self.assertTrue(self.x.idle_for_exclusive())
+        for jobs, at, populated in (([self.job], 400, 0), ([], 400, 1), ([], 1001, 0)):
+            with self.subTest(jobs=jobs, at=at, populated=populated):
+                self.put(jobs, at=at)
+                self.group(populated)
+                self.assertFalse(self.x.idle_for_exclusive())
+        self.p.unlink()
+        self.assertFalse(self.x.idle_for_exclusive())
+        self.p.write_text("{")
+        self.p.chmod(0o444)
+        self.assertFalse(self.x.idle_for_exclusive())
+        for invalid in (dict(schema="other"), dict(generation="other"), dict(revision=-1)):
+            self.put([], at=400, **invalid)
+            self.assertFalse(self.x.idle_for_exclusive())
+        self.put([], at=400)
+        self.p.chmod(0o666)
+        self.assertFalse(self.x.idle_for_exclusive())
+
     def test_fresh_list_is_believed(self):
         self.group(0)
         self.put([], at=980)
@@ -273,6 +294,47 @@ class Sampler(unittest.TestCase):
         (self.d/(name+".json")).write_text(json.dumps(row))
         (self.d/(name+".json")).chmod(0o600)
 
+    def test_old_short_and_long_tickets_still_hold_their_places(self):
+        from lf_eval_facts import SiteSampler
+        from lf_nodeb import Endpoint
+        from lf_protocol import decode, encode
+
+        row = dict(run="eval-0001", contract_sha256="c"*64)
+        eval_facts = SimpleNamespace(promised=set(), rows=lambda now: ([row], dict(memory=0, root=0, data=0, cores=0)))
+        station = mock.Mock()
+        sample = SiteSampler(station, None, mock.Mock(), eval_facts, lambda: self.NOW, self.read)
+        endpoint = Endpoint({}, mock.Mock(verify_binding=lambda: True))
+        with mock.patch("lf_nodeb.dispatch", side_effect=lambda packet, ctx: sample(dict(entries=[]))):
+            for lane in ("eval_short", "eval_long"):
+                row["kind"] = lane
+                for phase in (None, "RESERVED", "EXITING", "RETAINED", "ACTIVE"):
+                    with self.subTest(lane=lane, phase=phase):
+                        row.pop("phase", None)
+                        if phase is not None:
+                            row["phase"] = phase
+                        # The oldest form did not carry a memory reservation. Even an ACTIVE one blocks the seat.
+                        self.assertEqual(decode(endpoint.handle(encode(dict(op="enter")), "R", None))["code"], "BUSY")
+        station.assert_not_called()
+
+    def test_a_readable_active_old_ticket_reaches_the_normal_resource_check(self):
+        from lf_eval_facts import SiteSampler
+        from lf_protocol import MIB, Wait
+        row = dict(run="eval-0001", contract_sha256="c"*64, phase="ACTIVE", memory_peak_bytes=24576*MIB)
+        eval_facts = SimpleNamespace(promised=set(), rows=lambda now: ([row], dict(memory=0, root=0, data=0, cores=0)))
+        facts = dict(idle_cores=[], siblings={}, manager_cores=0, memory_available=1, root_available=1,
+                     data_available=1, root_used=1, root_device="a", data_device="a")
+        station = lambda r: lambda ledger: ({}, dict(facts))
+        sample = SiteSampler(station, SimpleNamespace(facts=None, sibling_set=None), lambda now: {}, eval_facts, lambda: self.NOW, self.read)
+        with mock.patch("lf_eval_facts.measure", side_effect=lambda peers, read: (read(), {})):
+            for lane in ("eval_short", "eval_long"):
+                row["kind"] = lane
+                ledger = dict(entries=[])
+                sample(ledger)
+                self.assertEqual(ledger["entries"], [row])
+            row.update(kind="eval_short", memory_peak_bytes=40960*MIB)
+            with self.assertRaisesRegex(Wait, "exclusive short job"):
+                sample(dict(entries=[]))
+
     def test_sampler_takes_them_out_and_takes_nothing_when_unsure(self):
         from lf_eval_facts import SiteSampler
         class LaneSampler:
@@ -301,6 +363,34 @@ class Sampler(unittest.TestCase):
         self.put(phase="running", lanes=1, reserved_gib=10, cpus="10,22", assigned_cpus=[10], excluded_siblings=[22])
         seen = s(dict(entries=[]))[1]                           # original work on 10/22 is recognized without error and keeps 0-9 untouched
         self.assertEqual((seen["idle_cores"], seen["held_threads"], s.why), ([1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 10, 12, 22], None))
+
+    def test_closing_registration_keeps_cores_taken_in_site_sampler(self):
+        import original_entrance, shutil
+        from lf_eval_facts import SiteSampler
+        class Workload:
+            promised = {0, 12}
+            def rows(self, now): return [], dict(memory=0, root=0, data=0, cores=0)
+        facts = lambda: dict(idle_cores=list(range(12)), siblings={str(n): [n, n+12] for n in range(12)}, manager_cores=0, memory_available=1, root_available=1,
+                             data_available=1, root_used=1, root_device="a", data_device="a")
+        s = SiteSampler(lambda r: lambda ledger: ({}, facts()), type("R", (), dict(facts=0, sibling_set=0)), lambda now: {}, Workload(), lambda: self.NOW, self.read)
+        with tempfile.TemporaryDirectory() as cg:
+            cgroup = Path(cg).resolve()
+            unit = cgroup / "user/a.service"
+            unit.mkdir(parents=True)
+            (unit / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+            info = unit.stat()
+            with mock.patch.object(original_entrance, "CGROUPS", cgroup):
+                self.put(phase="running", lanes=1, reserved_gib=10, cpus="5,17", assigned_cpus=[5], excluded_siblings=[17],
+                         control_group="/user/a.service", cgroup_dev=info.st_dev, cgroup_inode=info.st_ino)
+                seen = s(dict(entries=[]))[1]
+                self.assertEqual((seen["idle_cores"], seen["held_threads"], s.why), ([1, 2, 3, 4, 6, 7, 8, 9], [0, 5, 12, 17], None))
+                shutil.rmtree(unit)
+                seen = s(dict(entries=[]))[1]
+                self.assertEqual((seen["idle_cores"], seen["held_threads"], s.why), ([1, 2, 3, 4, 6, 7, 8, 9], [0, 5, 12, 17], None))
+                unit.mkdir()
+                seen = s(dict(entries=[]))[1]
+                self.assertEqual((seen["idle_cores"], seen["held_threads"]), ([], None))
+                self.assertIn("a.json", s.why)
 
 
 @unittest.skipUnless(READY, "控制侧源码不在")
@@ -340,6 +430,20 @@ class OccupancyRelease(unittest.TestCase):
 
     def listed(self):
         return json.loads(self.path.read_bytes())
+
+    def test_failed_publication_leaves_an_empty_list_without_committing_the_new_seat(self):
+        self.free()
+        self.book.refresh_returned()
+        self.now += 600
+        empty = self.path.read_bytes()
+        before = self.state.read()
+        run = "seat-000002"
+        with mock.patch("lf_site_book.swap", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError), self.book.atomic() as (ledger, db):
+                ledger["entries"].append(dict(self.entry, run=run, phase="RESERVED"))
+                db["runs"][run] = {"state": "ARMED"}
+        self.assertEqual(self.path.read_bytes(), empty)
+        self.assertEqual(self.state.read(), before)
 
     def test_resident_clears_the_last_return_without_another_request(self):
         from lf_site_service import Service

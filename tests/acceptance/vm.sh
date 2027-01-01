@@ -57,6 +57,14 @@ look() {
   echo "线上没变，记在 $records/$1.core"
 }
 
+tailscale_relay() {
+  account=$(id -un) || return 1
+  agents=$(launchctl list) || return 1
+  printf '%s\n' "$agents" | awk -v pid="$1" -v label="local.$account.tailscale-ops-relay" '
+    $1 == pid && $3 == label { found = 1 }
+    END { exit !found }'
+}
+
 # 能不能开。$1 是这台虚拟机现在应当是什么状态，还没有就是空的
 ready() {
   : "${BOX:?先贴准备里的那段设置}" "${DOCKER:?先贴准备里的那段设置}" "${AGENT_INFRA_HOME:?先贴准备里的那段设置}"
@@ -68,11 +76,15 @@ ready() {
   busy=$(sysctl -n vm.loadavg | awk '{ print (NF == 5 && $3 <= 14) ? "no" : "yes" }')
   [ "$busy" = no ] || fail "5 分钟平均负载超过 14，或者读不到"
   command -v lsof > /dev/null || fail "没有 lsof，查不了端口"
-  # 线上的 proxy 平时就开着这两个端口，由线上那台虚拟机的 ssh 转发出来。它占着照样能开，别的程序占着就停
+  # 只放行线上虚拟机的 SSH 转发和已登记的 Tailscale 转发。
   for port in 18760 18761; do
     for pid in $(lsof -nP -t -iTCP:$port -sTCP:LISTEN); do
       case $(ps -o command= -p "$pid") in
         "ssh: $HOME/.colima/_lima/colima/ssh.sock [mux]"*) echo "$port 线上占着，测试机里要用网页入口就换别的端口" ;;
+        *" -IBS "*"/state/access/tailscale_ops_relay.py")
+          tailscale_relay "$pid" || fail "$port 有线上以外的程序在用：$pid"
+          echo "$port 线上的 Tailscale 转发也开着，照开"
+          ;;
         *) fail "$port 有线上以外的程序在用：$pid" ;;
       esac
     done
@@ -84,6 +96,13 @@ start() {
   colima start "$name" --cpu 4 --memory 6 --disk 40 --mount "$BOX:w" --activate=false --ssh-config=false || result=$?
   look "$1"       # 开没开成，都先看线上变没变
   [ "$result" = 0 ] || fail "虚拟机没有开成"
+  registry=registry-1.docker.io
+  if ! colima ssh -p "$name" -- timeout 15 getent ahosts "$registry" > /dev/null; then
+    echo "测试虚拟机解析不了 ${registry}，停测试虚拟机" >&2
+    colima stop "$name" || fail "虚拟机没有停成，报告值守"
+    look "$1-dns-stopped"
+    fail "开机后域名检查没有通过"
+  fi
 }
 
 given() {

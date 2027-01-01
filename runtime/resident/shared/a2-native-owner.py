@@ -85,7 +85,7 @@ def start(run):
             "exact resident A2 claim")
     # This file is a real one-time site-allocator receipt, not a job-authored request.
     reserve=json.loads(read(where/"site-reservation.json"))
-    require(reserve["run_id"]==run and reserve["global_job_id"]==job and reserve["uid_gid"]=="1010:1011"
+    require(reserve["run_id"]==run and reserve["global_job_id"]==job and reserve["uid_gid"]=="@@REMOTE_OPERATOR_UID@@:@@REMOTE_OPERATOR_GID@@"
             and reserve["cpus"]==4 and reserve["memory_bytes"]==16*1024**3 and reserve["swap_bytes"]==0
             and reserve["disk_soft_bytes"]==15*1024**3 and reserve["disk_budget_bytes"]==16*1024**3
             and reserve["mounts_and_mpi_closed"] is True and reserve["return_by"]==bounds["return_by"],

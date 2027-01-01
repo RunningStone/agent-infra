@@ -141,7 +141,7 @@ class Lifecycle:
             self.broker(site)
         self.guard()
         old = cut["supervisor_binding"]()
-        label = "gui/501/" + old["label"]
+        label = "gui/@@MAC_OPERATOR_UID@@/" + old["label"]
         if old["pid"]:
             bounded(["/bin/launchctl","kill","SIGTERM",label],6)
             stop = time.monotonic()+8

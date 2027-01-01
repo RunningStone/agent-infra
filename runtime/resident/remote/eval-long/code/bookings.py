@@ -20,7 +20,7 @@ from long_resources import BASE, GEN_ROOT, SYSTEM_SITE, UID, booked, facts
 from long_ticket import accepted, digest
 from order_model import GIB, MIB, bounded, decode, encode, exact
 from original_entrance import CORES, OriginalEntrance
-from protected_io import directory, read, save
+from protected_io import directory, read, save, sync
 
 ALLOCATABLE = getattr(long_resources, "ALLOCATABLE", range(CORES))
 TABLE, HOLD = SYSTEM_SITE / "site.json", SYSTEM_SITE / "bookings.hold"
@@ -105,21 +105,54 @@ def seat(number):
         return []                                   # no seat here, or not to be read: NODEB does not wait for the seat's own books
 
 
-def promised(now):
-    """(what the original entrance's work may still take, one row for each, remarks)"""
-    total, rows, remarks = dict(memory=0, disk=0, threads=set()), [], []
+def closing_file():
+    return WRITTEN.with_name("bookings-closing.json")
+
+
+def closing_since():
+    """Persisted first-seen timestamps of closing registrations, preserved across refreshes and restarts."""
+    try:
+        raw = decode(read(closing_file(), 65536, UID))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return {k: v for k, v in raw.items() if type(k) is str and type(v) is int} if type(raw) is dict else {}
+
+
+def save_closing(closing):
+    path = closing_file()
+    if closing:
+        save(path, closing, replace=True)
+    elif os.path.lexists(path):
+        os.unlink(path)
+        sync(path.parent)
+
+
+def collect(now):
+    """(what the original entrance's work may still take, one row for each, remarks, closing {name: since})"""
+    total, rows, remarks, prior, closing = dict(memory=0, disk=0, threads=set()), [], [], closing_since(), {}
     for one in OriginalEntrance(COMMITMENTS).claims(now):
-        left = one["memory"] - (one["used"] or 0)
-        if one["used"] is None:
-            remarks.append(one["name"] + "：实占读不到，按整个登记峰值扣")
-        if left < 0:                                # MemAvailable has gone down by all of it already
-            remarks.append("%s：实占 %d MiB，超过登记的 %d MiB，按没有剩余预留算" % (one["name"], one["used"] // MIB, one["memory"] // MIB))
-            left = 0
+        if one.get("closing"):
+            since = prior[one["name"]] if one["name"] in prior and 0 <= prior[one["name"]] <= now else now
+            closing[one["name"]] = since
+            remarks.append("等销账：%s，从 %s UTC 起" % (one["name"], time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since))))
+            left = one["memory"]
+        else:
+            left = one["memory"] - (one["used"] or 0)
+            if one["used"] is None:
+                remarks.append(one["name"] + "：实占读不到，按整个登记峰值扣")
+            if left < 0:                                # MemAvailable has gone down by all of it already
+                remarks.append("%s：实占 %d MiB，超过登记的 %d MiB，按没有剩余预留算" % (one["name"], one["used"] // MIB, one["memory"] // MIB))
+                left = 0
         total["memory"] += left
         total["disk"] += DISK if one["disk_mib"] is None else one["disk_mib"] * MIB
         total["threads"] |= one["threads"]
         rows.append(dict(name=one["name"], memory_mib=one["memory"] // MIB, left_mib=left // MIB, cores=len(one["threads"]) // 2))
-    return total, rows, remarks
+    return total, rows, remarks, closing
+
+
+def promised(now):
+    """(what the original entrance's work may still take, one row for each, remarks)"""
+    return collect(now)[:3]
 
 
 def device(path):
@@ -139,7 +172,7 @@ def refresh():
         now, raw = int(time.time()), table()
 
         def left_alone(row):
-            return dict(state="kept", by="hand", until=min(row["until"], row["observed_at"] + 900), again_at=now + 30, peer_clearance=row["peer_clearance"])
+            return dict(state="kept", by="hand", until=min(row["until"], row["observed_at"] + 900), again_at=now + 30, peer_clearance=row["peer_clearance"], closing=closing_since())
         if raw is not None:
             old = decode(raw)
             exact(old, FIELDS, "现场的预约表格式不对，不覆盖")
@@ -147,14 +180,14 @@ def refresh():
                 if digest(raw) != written():
                     return left_alone(old)
                 if now < old["observed_at"] + EVERY:
-                    return dict(state="kept", by="program", until=old["until"], again_at=old["observed_at"] + EVERY, peer_clearance=old["peer_clearance"])
+                    return dict(state="kept", by="program", until=old["until"], again_at=old["observed_at"] + EVERY, peer_clearance=old["peer_clearance"], closing=closing_since())
         if raw is None or old["peer_clearance"] != settings["peer_clearance"]:
             left = [run for base in (site_pool.SHORT_ROOT, BASE) for run in given_back.cut_short(base)]
             need(not left, "换签没做完，.old 还在，收拾好以前不换协调编号：" + "、".join(left))
             waiting = raw is not None and held_up_by(old["peer_clearance"], now)
             need(not waiting, waiting and "有已签、还没起跑的票用的是协调编号 %s，等它起跑或归还再换：%s" % (old["peer_clearance"], ", ".join(waiting)))
         ours(now)
-        total, rows, remarks = promised(now)
+        total, rows, remarks, closing = collect(now)
         idle = [n for n in facts(Path("/data"))["idle_cores"] if n % CORES in ALLOCATABLE]
         new = dict(schema="@@NAMESPACE@@.eval-bookings/1", observed_at=now, until=now + VALID, unrealized_memory=total["memory"], unrealized_root=total["disk"],
                    unrealized_data=0 if device("/") == device("/data") else total["disk"],            # a registration does not say on which of the two
@@ -165,5 +198,6 @@ def refresh():
             if table() == encode(new):
                 save(WRITTEN, dict(sha256=digest(encode(new)), at=now), replace=True)
                 need(booked(False) == new, "写下去的表读回来不能用")
-                return dict(state="written", by="program", until=new["until"], again_at=now + EVERY, peer_clearance=new["peer_clearance"], table=new, counted=rows, remarks=remarks)
+                save_closing(closing)
+                return dict(state="written", by="program", until=new["until"], again_at=now + EVERY, peer_clearance=new["peer_clearance"], table=new, counted=rows, remarks=remarks, closing=closing)
         return left_alone(decode(table()))          # somebody replaced it meanwhile: that one stands

@@ -15,7 +15,7 @@ import time
 
 SITES = ("mac","nodeb")
 GEN = "@@GENERATION@@"
-ROOTS = {"mac": (501,Path("@@MAC_HOME@@")), "nodeb": (1010,Path("@@NODEB_HOME@@"))}
+ROOTS = {"mac": (int("@@MAC_OPERATOR_UID@@"),Path("@@MAC_HOME@@")), "nodeb": (int("@@REMOTE_OPERATOR_UID@@"),Path("@@NODEB_HOME@@"))}
 
 
 def require(ok, why):

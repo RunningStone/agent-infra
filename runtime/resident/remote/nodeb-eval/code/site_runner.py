@@ -26,7 +26,7 @@ from protected_io import artifact, directory, object_file, read, save, write
 from cfd_pack_plan import PY as CFD_PY
 from stage_inputs import cfd_toolchain_mounts, input_mounts
 
-UID, GID = 1010, 1011
+UID, GID = int("@@REMOTE_OPERATOR_UID@@"), int("@@REMOTE_OPERATOR_GID@@")
 GEN_ROOT = BASE.parent
 sys.path.append(str(GEN_ROOT / "eval-long/code"))
 import given_back
@@ -35,10 +35,10 @@ import site_pool
 ACTIVE = GEN_ROOT / "nodeb/admission"
 GATE = ACTIVE / "97-eval-declared.conf"
 DOCKER = Path("@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@")
-SOCKET = Path("/run/user/1010/docker.sock")
+SOCKET = Path("/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock")
 PAYLOAD = BASE / "payload-code"
-ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "@@NODEB_HOME@@", "XDG_RUNTIME_DIR": "/run/user/1010",
-       "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1010/bus"}
+ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "@@NODEB_HOME@@", "XDG_RUNTIME_DIR": "/run/user/@@REMOTE_OPERATOR_UID@@",
+       "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/@@REMOTE_OPERATOR_UID@@/bus"}
 GATE_FIELDS = ("@@NAMESPACE_UPPER@@EvalAdmission", "@@NAMESPACE_UPPER@@EvalUntil", "@@NAMESPACE_UPPER@@EvalRun", "@@NAMESPACE_UPPER@@EvalGlobal", "@@NAMESPACE_UPPER@@EvalCluster",
                "@@NAMESPACE_UPPER@@EvalContract", "@@NAMESPACE_UPPER@@EvalCpus", "@@NAMESPACE_UPPER@@EvalMemoryMiB", "@@NAMESPACE_UPPER@@EvalDiskMiB", "@@NAMESPACE_UPPER@@EvalSeconds")
 CLOSED = dict(zip(GATE_FIELDS, (False, 0, None, None, -1, None, 0, 0, 0, 0)))
@@ -192,7 +192,8 @@ def occupancy(root):
 
 def disk_stop(order, stage):
     sample = occupancy(stage)
-    threshold = min(4 * GIB, order["limits"]["disk_mib"] * MIB * 3 // 2)
+    declared = order["limits"]["disk_mib"] * MIB
+    threshold = declared if declared > 4 * GIB else min(4 * GIB, declared * 3 // 2)
     return sample, threshold, sample >= threshold
 
 
@@ -497,6 +498,17 @@ def binding_probe(order, env, cores, inp, mounts):
 def workflow_gates(wf, order, view):
     """The workflow's own gates on top of the pool's. The scorer and the generic workflow read the external @@EXTERNAL_WORKLOAD@@ line's letter themselves, and
     fail on a file that is no letter. For a ticket that needs one this is no failure: it waits, under the same name as in the pool."""
+    if site_pool.short_exclusive(order):
+        if order["workflow"] not in ("@@EXTERNAL_SCORER_STEM@@", "declared-command"):
+            view["gaps"].append("exclusive-short-requires-score-lock")
+        other = view["facts"].get("other_runs")
+        if (type(other) is not int or other != 0 or
+                order["workflow"] == "@@EXTERNAL_SCORER_STEM@@" and wf.validate(order)["alone"] is not True):
+            view["gaps"].append("forty-gib-score-runs-alone")
+        if view["facts"]["memory_available"] - view["booked"]["unrealized_memory"] < 80 * GIB:
+            view["gaps"].append("memory-before-80GiB")
+        if view["facts"]["swap_free"] < 3 * GIB:
+            view["gaps"].append("swap-free-3GiB")
     if not hasattr(wf, "admit"):
         return
     try:
@@ -510,7 +522,7 @@ def workflow_gates(wf, order, view):
             raise
         more = [gap]
     more = [gap for gap in more if gap not in view["gaps"]]
-    if more:                                        # it would still lack these without the development seat
+    if more or site_pool.short_exclusive(order) and view["gaps"]:
         view.pop("seat_wait", None)
     view["gaps"].extend(more)
 

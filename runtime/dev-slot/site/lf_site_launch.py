@@ -168,7 +168,7 @@ def initialize():
 
 
 def main():
-    if not (sys.platform == "linux" and os.getuid() == os.geteuid() == 1010 and sys.flags.isolated and sys.flags.no_site
+    if not (sys.platform == "linux" and os.getuid() == os.geteuid() == int("@@REMOTE_OPERATOR_UID@@") and sys.flags.isolated and sys.flags.no_site
             and sys.flags.dont_write_bytecode and Path(__file__).resolve().parent == CODE and len(sys.argv) == 2):
         raise SystemExit("@@REMOTE_NODE@@ site operator only")
     os.umask(0o077)

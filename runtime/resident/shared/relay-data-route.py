@@ -33,10 +33,10 @@ DIRECTIONS = {"mac": {b"IC": "mac", b"IS": "mac", b"OE": "mac"},
 ADDRESSES = {"mac": "@@POOL_NODEB_EP@@", "cm": "@@POOL_CM@@", "submit": "@@POOL_SUBMIT@@"}
 GATEWAY_SOCKETS = {"mac": "/private/var/tmp/@@GATEWAY_TMP_MAC@@/gateway.sock",
                    "nodeb": "/var/tmp/@@GATEWAY_TMP_REMOTE@@/gateway.sock"}
-GATEWAY_UID = {"mac": 501, "nodeb": 1010}
+GATEWAY_UID = {"mac": int("@@MAC_OPERATOR_UID@@"), "nodeb": int("@@REMOTE_OPERATOR_UID@@")}
 DOCKER = {
     "mac": ("@@DOCKER_BIN@@", "@@MAC_HOME@@/.colima/default/docker.sock"),
-    "nodeb": ("@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@", "/run/user/1010/docker.sock"),
+    "nodeb": ("@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@", "/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock"),
 }
 NETWORK = {"mac": "@@POOL_DOCKER_NETWORK@@", "nodeb": "@@NAMESPACE@@-prod-nodeb-mirror"}
 NETWORK_ID = {"mac":"@@POOL_NETWORK_MAC@@",

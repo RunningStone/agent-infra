@@ -10,7 +10,7 @@ from joint import pinned, decode, directory
 from order_model import (GIB, MIB, REF, RUN, SHA, bounded, exact, reject, shaped, shortfalls)
 from protected_io import object_file
 
-UID = 1010
+UID = int("@@REMOTE_OPERATOR_UID@@")
 GEN_ROOT = Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@")/GEN
 BASE = GEN_ROOT/"eval-long"
 SYSTEM_SITE = GEN_ROOT/"nodeb-eval/authority"
@@ -67,6 +67,7 @@ def facts(data_path):
     root, data = os.statvfs("/"), os.statvfs(data_path)
     return {"memory_available": mem["MemAvailable"], "swap_free": mem["SwapFree"],
             "root_used": (root.f_blocks - root.f_bfree) * root.f_frsize, "root_available": root.f_bavail * root.f_frsize,
+            "data_used": (data.f_blocks - data.f_bfree) * data.f_frsize,
             "data_available": data.f_bavail * data.f_frsize, "idle_cores": sorted(idle),
             "root_io_pct": busy("/"), "data_io_pct": busy(data_path), "observed_at": int(time.time())}
 
@@ -115,7 +116,7 @@ def topology(chosen, exclude=()):
 def runtime(pid, unit, chosen, limits):
     # There must be a single v2 path for this exact user unit.
     cg=Path(f"/proc/{pid}/cgroup").read_text().splitlines()
-    need(len(cg)==1 and cg[0].startswith("0::/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@/"),
+    need(len(cg)==1 and cg[0].startswith("0::/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@/"),
          "not the NODEB user manager")
     group=Path("/sys/fs/cgroup"+cg[0][3:])
     need(group.resolve(strict=True)==group and group.name==unit and

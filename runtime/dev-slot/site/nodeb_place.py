@@ -711,7 +711,7 @@ if __name__ == "__main__":
     verb, *args = sys.argv[1:] or [""]
     if verb not in VERBS or args and (verb != "site" or args != ["--allow-seat-reload"]) or not sys.flags.isolated:
         raise SystemExit(__doc__)
-    if "PLACE_FAKE_CTL" not in os.environ and (sys.platform != "linux" or os.getuid() != 1010):
+    if "PLACE_FAKE_CTL" not in os.environ and (sys.platform != "linux" or os.getuid() != int("@@REMOTE_OPERATOR_UID@@")):
         raise SystemExit("@@REMOTE_NODE@@ operator only")
     os.umask(0o022)
     VERBS[verb](**({"allow_seat_reload": True} if args else {}))

@@ -23,18 +23,39 @@ HERE = Path(__file__).resolve().parent
 STALE = 30                      # 票的状态这么久没更新，就先停收
 READY = 15                      # 开位后最多等 takt 这么多秒，再开始接任务
 TAKEN = "开发位被收回"
+RECEIPT_LIMIT = 4 << 20
+ROUTE_NOTES = {
+    "warn": "钩子报有测试命令，但 takt 提交数为 0",
+    "record": "有未经过 takt 的测试命令",
+    "ok": "钩子已改写并向 takt 提交",
+    "legacy_ok": "钩子没有报过到，takt 有提交",
+    "unreported": "没看到测试命令；钩子没有报过到",
+    "none": "没看到测试命令",
+    "audit_error": "测试统计异常，按零值写出",
+}
 
 
-def put(path, value, mode=0o600):
+def put(path, value, mode=0o600, limit=None):
     """整份替换，读的人不会看到半份。"""
     path = Path(path)
+    raw = json.dumps(value, ensure_ascii=False, indent=1) + "\n"
+    if limit is not None and len(raw.encode("utf-8")) > limit:
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
     draft = path.with_name(f".{path.name}.{os.getpid()}")
-    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as f:
-        json.dump(value, f, ensure_ascii=False, indent=1)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(draft, path)
+    fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w") as f:
+            fd = -1
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(draft, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        draft.unlink(missing_ok=True)
+        raise
 
 
 class Seat:
@@ -297,19 +318,75 @@ class Supervisor:
         shutil.rmtree(self.private, ignore_errors=True)
         return left
 
+    def audit(self, steps, commands):
+        routed = int(self.broker.note_counts["routed"])
+        missed = int(self.broker.note_counts["missed"])
+        takt_submitted = sum(1 for row in commands if row.get("takt_job") is not None)
+        missed_reasons = list(dict.fromkeys(
+            row["why"] for row in self.broker.notes if row.get("kind") == "missed" and row.get("why")
+        ))[:5]
+        step_finished = any(step.get("outcome") == "finished" for step in steps)
+        if (routed > 0 or missed > 0) and takt_submitted == 0:
+            verdict = "warn"
+        elif missed > 0:
+            verdict = "record"
+        elif routed > 0:
+            verdict = "ok"
+        elif takt_submitted > 0:
+            verdict = "legacy_ok"
+        elif step_finished:
+            verdict = "unreported"
+        else:
+            verdict = "none"
+        return routed, missed, takt_submitted, verdict, missed_reasons
+
     def receipt(self, left, code):
         steps, commands = self.gate.receipts(), self.broker.records
+        audit_err = None
+        try:
+            routed, missed, takt_submitted, verdict, missed_reasons = self.audit(steps, commands)
+        except Exception as error:
+            audit_err = f"测试统计异常：{type(error).__name__}"
+            routed, missed, takt_submitted, verdict, missed_reasons = 0, 0, 0, "audit_error", []
+        note = ROUTE_NOTES[verdict]
+        formal = dict(
+            hook_routed=routed,
+            hook_missed=missed,
+            takt_submitted=takt_submitted,
+            test_route_verdict=verdict,
+        )
         put(self.folder / "summary.json", dict(
             schema="devslot.summary/1", seat=self.seat.name, started_at=self.began, ended_at=time.time(),
             tasks=[dict(id=step["task_id"], started_at=step["claimed_at"], ended_at=step["ended_at"],
-                        exit_code=None, cpu_ms=None, memory_peak=None) for step in steps], commands=commands))
+                        exit_code=None, cpu_ms=None, memory_peak=None) for step in steps],
+            commands=commands, **formal, test_route_note=note), limit=RECEIPT_LIMIT)
         put(self.folder / "drain-receipt.json", dict(
             schema="devslot.drain/1", seat=self.seat.name, stop_requested_at=self.stop_at, stop_reason=self.reason,
             claims_closed_at=self.gate.closed_at, steps=steps, takt_late=self.late,
             commands=[{key: row[key] for key in ("takt_job", "started_at", "ended_at", "exit_code", "outcome")}
                       for row in commands],
+            **formal,
             processes_left=sum(left.values()), cgroup_populated=bool(sum(left.values())), mounts_left=0,
-            finished_at=time.time(), exit_code=code))
+            finished_at=time.time(), exit_code=code), limit=RECEIPT_LIMIT)
+        try:
+            if audit_err:
+                self.log(audit_err)
+            elif verdict == "warn" or missed > 0:
+                self.log(note)
+        except Exception:
+            pass
+        try:
+            notes = list(self.broker.notes)
+            put(self.folder / "hook-notes.json", dict(
+                schema="devslot.hook-notes/1", seat=self.seat.name,
+                routed=routed, missed=missed, takt_submitted=takt_submitted,
+                test_route_verdict=verdict, test_route_note=note,
+                missed_reasons=missed_reasons, kept=len(notes), notes=notes))
+        except Exception as error:
+            try:
+                self.log(f"写诊断说明失败：{type(error).__name__}")
+            except Exception:
+                pass
 
     async def run(self):
         loop = asyncio.get_running_loop()

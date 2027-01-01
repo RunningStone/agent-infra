@@ -841,7 +841,7 @@ def drained(plan,guard,returning=False):
     guard()
 
 
-def native(admin, paused, gates_only=False, unsent=(), slots=None):
+def native(admin, paused, gates_only=False, unsent=(), slots=None, report_queue=False):
     import hashlib, json, os, re, subprocess, sys
     from pathlib import Path
     admin = Path(admin)
@@ -861,6 +861,8 @@ def native(admin, paused, gates_only=False, unsent=(), slots=None):
         queued=sup.queue()
     except transient:
         return {"waiting":True}
+    if report_queue and queued:
+        return {"queued": [row["globaljobid"] for row in queued]}
     if not sup.inflight_open() or sup.admission_open() == paused or queued or sup.pending() is not None:
         raise ValueError("native work in progress")
     try:
@@ -929,6 +931,8 @@ else:
     ps = subprocess.check_output(["/bin/ps","-ww","-U",str(os.getuid()),"-o","pid=,command="],timeout=5)
     if re.search(rb"(?:^|[\s/])receive\.py(?:\s|$)",ps):
         raise ValueError("return transfer active")
+    if report_queue:
+        gates["queued"] = []
     return dict(gates, sites=sup.p["sites"])
 
 
@@ -956,7 +960,7 @@ def original_gates(plan, submit):
     require(gates==dict(submit=submit,hold=HOLD,gate=GATE),"not the original open Submit and HOLD")
 
 
-def idle(plan, paused, slots, *, require_processes=True):
+def idle(plan, paused, slots, *, require_processes=True, hold=(HOLD,)):
     private(plan.admin/"runtime-owners")
     require(not any(os.path.lexists(plan.admin/k) for k in ("STOP","eval-declared/STOP")),"foreign STOP")
     runs = long_runs(plan.admin/"eval-long")
@@ -975,7 +979,7 @@ print(json.dumps(result))
         raise StationRefused(mac["refused"])
     if mac.get("waiting"):
         raise NotRegistered("collector slots not settled")
-    require(mac["hold"]==HOLD and mac["gate"]==GATE, "unexpected Submit HOLD or gate")
+    require(mac["hold"] in hold and mac["gate"]==GATE, "unexpected Submit HOLD or gate")
     try:
         source="import json\n"+probe_header()+SLOT_CHECK+inspect.getsource(remote_station)+"\nmain=remote_station\n"
         remote_state=remote(plan.values,source,dict(root=str(plan.roots[REMOTE]),runs=runs,

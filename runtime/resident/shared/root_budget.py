@@ -33,7 +33,7 @@ GRACE = 15
 MEMORY_WARN, MEMORY_LOW = 45 * GIB, 40 * GIB   # whole-host MemAvailable while A2 runs; A2 itself is never stopped for it
 SYSTEMCTL = "/usr/bin/systemctl"
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "@@NODEB_HOME@@", "LANG": "C",
-       "XDG_RUNTIME_DIR": "/run/user/1010", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1010/bus"}
+       "XDG_RUNTIME_DIR": "/run/user/@@REMOTE_OPERATOR_UID@@", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/@@REMOTE_OPERATOR_UID@@/bus"}
 
 
 def allocated(path, seen):
@@ -149,7 +149,7 @@ def group_of(unit, view):
     path = view.get("ControlGroup", "")
     if not path:
         return None
-    need(re.fullmatch(r"/user\.slice/user-1010\.slice/user@1010\.service/[A-Za-z0-9_./@\\-]+", path)
+    need(re.fullmatch(r"/user\.slice/user-@@REMOTE_OPERATOR_UID@@\.slice/user@@@REMOTE_OPERATOR_UID@@\.service/[A-Za-z0-9_./@\\-]+", path)
          and path.endswith("/" + unit) and ".." not in Path(path).parts, "A2 unit control group")
     return Path("/sys/fs/cgroup" + path)
 

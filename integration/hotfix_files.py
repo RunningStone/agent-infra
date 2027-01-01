@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 
 STUCK = "远端节点上这些短票说不清起没起跑。找人看过，再逐张补上归还回执，补好就不再拦：\n  "
@@ -87,7 +88,7 @@ def sync(folder):
         os.close(handle)
 
 
-def put(target, raw, mode, inplace=False):
+def put(target, raw, mode, inplace=False, *, check=None):
     """Whole or not at all. inplace keeps the inode, for a single file that a running container has mounted: a new inode would vanish inside."""
     target = Path(target)
     if inplace and target.exists():
@@ -105,6 +106,8 @@ def put(target, raw, mode, inplace=False):
             os.fchmod(out.fileno(), int(mode, 8))
             out.flush()
             os.fsync(out.fileno())
+        if check is not None:
+            check(spare)
         os.replace(spare, target)
     sync(target.parent)
 
@@ -150,9 +153,12 @@ def begun(folder, store):
     return True
 
 
-def place(folder):
+def place(folder, store=None):
     """New files first, so that no program meets an import that is not there yet. What goes, goes last. What is there already stays."""
-    rows = load(folder)["rows"]
+    table = load(folder)
+    if job_policy_changed(table, table["host"] == "mac"):
+        need(store is not None and begun(folder, store), "更新通用作业策略前必须先备份")
+    rows = table["rows"]
     for row in sorted(rows, key=lambda row: (row["new"] is None, row["old"] is not None)):
         if seen(row["target"]) == after(row):
             continue
@@ -163,13 +169,15 @@ def place(folder):
         else:
             put(row["target"], payload(folder, row), row["mode"], row["inplace"])
     check(folder, installed=True)
+    update_job_policy(folder, store, table, installed=True)
 
 
 def restore(folder, store):
     """Can be given again after it was cut off. A file with bytes of neither version belongs to somebody else: nothing is touched then."""
     folder, store = Path(folder), Path(store)
     need(begun(folder, store), f"没有备份：{store}")
-    paper, rows = json.loads((store / "backup.json").read_bytes()), load(folder)["rows"]
+    table = load(folder)
+    rows = table["rows"]
     for row in rows:
         found = seen(row["target"])
         need(found is None and None in (row["old"], row["new"]) or found and found[0] in (row["old"], row["new"]), f"既不是旧版也不是新版，什么都没动：{row['target']}")
@@ -179,10 +187,86 @@ def restore(folder, store):
         elif os.path.lexists(row["target"]):
             Path(row["target"]).unlink()
             sync(Path(row["target"]).parent)
-    for number, row in enumerate(paper["extra"], len(rows)):
-        if row["was"]:
-            put(row["target"], kept(store, number).read_bytes(), row["was"][1])
+    policies = update_job_policy(folder, store, table, installed=False)
+    restore_extra(store, skip=policies)
     check(folder)
+
+def restore_extra(store, skip=()):
+    paper = json.loads((store / "backup.json").read_bytes())
+    for number, row in enumerate(paper["extra"], len(paper["rows"])):
+        if row["was"] and Path(row["target"]) not in skip:
+            raw = kept(store, number).read_bytes()
+            need(digest(raw) == row["was"][0], f"备份坏了：{row['target']}")
+            put(row["target"], raw, row["was"][1])
+
+def job_policy_files(root, mac, remote="nodeb"):
+    short, long = ("supervisor-retry-02/eval-declared", "supervisor-retry-02/eval-long") if mac else (f"{remote}-eval", "eval-long")
+    return (root / short / "authority/policy.json", root / short / "code/policy.sha256",
+            root / long / "authority/long-policy.json", root / long / "code/long-policy.sha256")
+
+def job_policy_changed(table, mac):
+    return job_policy_row(table, mac) is not None
+
+
+def job_policy_row(table, mac):
+    name = "jobs/pins.json" if mac else f"jobs-{table['host']}/pins.json"
+    return next(((number, row) for number, row in enumerate(table["rows"]) if row["name"] == name), None)
+
+
+JOB_FIELDS = ({"module_sha256": "short_module"},
+              {"launch_sha256": "launch_sha256", "verify_sha256": "verify_sha256", "environment_sha256": "catalogue"})
+
+
+def update_job_policy(folder, store, table, *, installed):
+    """Apply only the two declared-command digest changes to the current policies."""
+    mac = table["host"] == "mac"
+    changed = job_policy_row(table, mac)
+    if changed is None:
+        return ()
+    number, row = changed
+    old = json.loads(kept(store, number).read_bytes())
+    new = json.loads(payload(folder, row))
+    paths = job_policy_files(Path(row["target"]).parents[2], mac, table["host"])
+    for lane, fields, path, pin in zip(("short", "long"), JOB_FIELDS, paths[::2], paths[1::2]):
+        choices = tuple({key: pins[label] for key, label in fields.items()} for pins in (old, new))
+        update_policy_digests(path, pin, Path(store) / (lane + "-policy-change.json"), choices, installed)
+    return paths
+
+
+def update_policy_digests(path, pin, journal, choices, installed):
+    policy_state, pin_state = seen(path), seen(pin)
+    need(policy_state and pin_state, f"缺少作业策略或校验和：{path}")
+    raw, current = path.read_bytes(), pin.read_bytes()
+    need((digest(raw), digest(current)) == (policy_state[0], pin_state[0]), f"作业策略读到一半变了：{path}")
+    policy = json.loads(raw)
+    entry = policy["workflows"]["declared-command"]
+    wanted = choices[installed]
+    found = {key: entry.get(key) for key in wanted}
+    need(found in choices, f"通用作业的摘要既不是旧版也不是新版：{path}")
+
+    seal = (policy_state[0].removeprefix("sha256:") + "\n").encode()
+    if current.strip() != seal.strip():
+        # Only a pair we committed to writing may be repaired after its first rename.
+        pending = json.loads(journal.read_bytes()) if seen(journal) else None
+        need(pending == [pin_state[0], policy_state[0]], f"作业策略和校验和不一致：{path}")
+        put(pin, seal, pin_state[1])
+        current = seal
+    if found == wanted:
+        return
+
+    entry.update(wanted)
+    out = (json.dumps(policy, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    new_digest = digest(out)
+    need(seen(path) == policy_state and seen(pin) == (digest(current), pin_state[1]), f"作业策略在写入前变了：{path}")
+    put(journal, json.dumps([digest(current), new_digest]).encode(), "0400")
+    put(path, out, policy_state[1])
+    put(pin, (new_digest.removeprefix("sha256:") + "\n").encode(), pin_state[1])
+
+
+def job_policy(root, verb):
+    done = subprocess.run(["/usr/bin/python3", "-IBS", str(root / "jobs/code/setup.py"), verb],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    need(done.returncode == 0, "通用作业策略读回失败：" + (done.stderr + done.stdout).decode(errors="replace").strip()[-600:])
 
 
 def unclear(runs):

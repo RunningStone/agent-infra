@@ -29,7 +29,7 @@ def available(scope,where,trigger,until,stop,cancelled):
     else:
         if result.returncode==0:
             guard()
-            if result.stdout!=b"1010\n" or time.time()>=end:
+            if result.stdout!=b"@@REMOTE_OPERATOR_UID@@\n" or time.time()>=end:
                 raise ValueError("unexpected or late NODEB login reply")
             return True
         if result.stdout:
@@ -62,7 +62,7 @@ def early(scope,where,trigger,previous):
     try:
         result=subprocess.run(QUERY,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL,timeout=min(6,trigger-now))
-        if result.returncode==0 and result.stdout==b"1010\n":
+        if result.returncode==0 and result.stdout==b"@@REMOTE_OPERATOR_UID@@\n":
             return trigger,retry,True
         reason="unconfirmed"
     except (OSError,ValueError,subprocess.SubprocessError) as exc:

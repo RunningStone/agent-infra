@@ -365,6 +365,183 @@ class Files(Folder):
             with self.subTest(place=place, path=path), self.assertRaisesRegex(files.Refused, f"{place}/{path}"):
                 hotfix.compare({"files": []}, index([(host, place, path)], "new"))
 
+    def test_base_check_leaves_the_separately_released_scoring_module_to_its_owner(self):
+        target = "/example/nodeb-eval/code/workflows/peer-scorer.py"
+        old, new = (dict(tag=tag) for tag in hotfix.SHORT_UPGRADE)
+        old["files"] = [dict(host="nodeb", place="nodeb", path=hotfix.SCORE_WORKFLOW.split("/", 1)[1],
+                             target=target, sha256="sha256:" + "a"*64)]
+        report = {"缺少": [], "多出": [], "读不到": [], "不同": []}
+        moved = [f"nodeb {target}：内容不同，线上 sha256:{score}，应为 sha256:{'a'*64}" for score in ("b"*64, "e"*64)]
+        for drift in ([], [moved[0]], [moved[1]]):
+            with patch.object(hotfix, "module", return_value=json.dumps(dict(report, 不同=drift))):
+                hotfix.check_base(self.home, self.home/"private", self.home/"renewal", old, new)
+        for wrong in (dict(不同=[moved[0].replace("peer-scorer.py", "site_runner.py")]), dict(缺少=[target]), dict(不同=[target + "：权限不同"])):
+            with patch.object(hotfix, "module", return_value=json.dumps({**report, **wrong})), self.assertRaises(files.Refused):
+                hotfix.check_base(self.home, self.home/"private", self.home/"renewal", old, new)
+
+    def test_prepare_supplies_the_reruns_default_to_the_v233_renderer_and_check(self):
+        private = self.home / "private.env"
+        raw = b"SCORE_RERUNS_SHA=\n"
+        files.put(private, raw, "0600")
+        old, new = hotfix.SHORT_UPGRADE
+        calls = []
+
+        def use(resolved):
+            self.assertNotEqual(resolved, private)
+            self.assertEqual(resolved.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(hotfix.read_env(resolved)["SCORE_RERUNS_SHA"], hotfix.resident.DEFAULT_SCORE_RERUNS)
+            calls.append(resolved)
+
+        def tree(tag, resolved, renewal, scratch, *, ops_tag=None):
+            use(resolved)
+            return scratch, scratch, dict(tag=tag, commit="c"*40, files=[]), []
+
+        def check_base(source, resolved, renewal, before, after):
+            use(resolved)
+
+        with patch.object(hotfix.resident, "version", return_value=("c"*40, new)), patch.object(hotfix, "running_renewal", return_value=self.home), \
+                patch.object(hotfix, "tree", side_effect=tree), patch.object(hotfix, "check_base", side_effect=check_base), patch.object(hotfix.os, "umask"):
+            hotfix.prepare(SimpleNamespace(private=private, old=old, ops_from=None, out=self.home / "package"))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(set(calls)), 1)
+        self.assertFalse(calls[0].exists())
+        self.assertEqual(private.read_bytes(), raw)
+
+    def test_paired_tags_bind_the_hold_change_to_engine_versions(self):
+        table = {"from": "ops-v2.3.3-1", "to": "ops-v2.3.4-1", "from_engine": "v2.3.3",
+                 "engine_tag": "v2.3.4", "rows": [{"name": hotfix.SHORT_POLICY}]}
+        live = SimpleNamespace(table=table)
+        self.assertTrue(hotfix.changes_short_hold(live))
+        table["from_engine"] = "v2.3.4"
+        self.assertFalse(hotfix.changes_short_hold(live))
+
+    def test_hotfix_still_refuses_a_nonempty_native_queue(self):
+        checks = hotfix.checks
+        (self.home / "runtime-owners").mkdir(mode=0o700)
+        job = "submit@submit#12.0#1"
+        sup = SimpleNamespace(p={"submit_container_id": "fixture"}, submit_exec=[], queue=lambda: [{"globaljobid": job}],
+                              inflight_open=lambda: True, admission_open=lambda: True)
+        modules = {"supervisor": SimpleNamespace(Supervisor=lambda admin: sup, NativeFailure=ValueError, NativeReadTimeout=TimeoutError),
+                   "long_carry": SimpleNamespace(station=lambda *_: None)}
+        old, new = hotfix.SHORT_UPGRADE
+        live = SimpleNamespace(admin=self.home, roots={"mac": self.home}, deadline=None, remaining=lambda seconds: seconds,
+                               table={"from": old, "to": new, "rows": [{"name": hotfix.SHORT_POLICY}]})
+
+        def invoke(argv, *_args, **_kwargs):
+            with patch.object(sys, "argv", ["-c", *argv[4:]]):
+                exec(argv[3], {})
+
+        with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path[:]), \
+                patch.object(subprocess, "check_output", return_value=b"fixture"), patch.object(checks, "quiet_extended"), \
+                patch.object(checks, "long_runs", return_value={}), patch.object(checks, "invoke", side_effect=invoke), patch.object(checks, "remote") as remote:
+            with self.assertRaisesRegex(ValueError, "native work in progress"):
+                hotfix.quiet(live)
+            self.assertEqual(checks.native(self.home, False, report_queue=True), {"queued": [job]})
+        remote.assert_not_called()
+
+
+class JobPolicy(Folder):
+    """Scoring policy documents are synthetic and follow the installed layout."""
+    BEFORE = dict(short_module="1"*64, launch_sha256="2"*64, verify_sha256="3"*64, catalogue="4"*64)
+    AFTER = dict(short_module="5"*64, launch_sha256="6"*64, verify_sha256="7"*64, catalogue="8"*64)
+
+    def setUp(self):
+        super().setUp()
+        self.rows.clear()
+
+    def policy_setup(self, work, mac, score):
+        root = self.live/work
+        (root/"jobs/code").mkdir(parents=True)
+        self.add(root/"jobs/code/pins.json", json.dumps(self.BEFORE).encode(), json.dumps(self.AFTER).encode())
+        self.rows[-1]["name"] = "jobs/pins.json" if mac else "jobs-nodeb/pins.json"
+        self.write()
+        self.short, self.short_pin, self.long, self.long_pin = self.policy_documents(root, mac, score)
+
+    @classmethod
+    def policy_documents(cls, root, mac, score):
+        paths = files.job_policy_files(root, mac)
+        short, short_pin, long, long_pin = paths
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        cls.seal(short, short_pin, dict(schema="agentinfra.eval-policy/1", eval_identities=["score-signer", "agent-infra"], workflows={
+            "peer-scorer": dict(module_sha256=score, environment="score-example", backend="host-systemd", image_id=None),
+            "declared-command": dict(module_sha256=cls.BEFORE["short_module"], environment="declared-command-1", backend="host-systemd", image_id=None),
+        }))
+        cls.seal(long, long_pin, dict(schema="agentinfra.eval-long-policy/1", eval_identities=["agent-infra"], grants={"workflow:declared-command": "by-specification"}, workflows={
+            "declared-command": dict(launch_sha256=cls.BEFORE["launch_sha256"], verify_sha256=cls.BEFORE["verify_sha256"], environment_sha256=cls.BEFORE["catalogue"]),
+            "other": dict(environment_sha256="d"*64),
+        }))
+        return paths
+
+    @staticmethod
+    def seal(path, pin, policy):
+        raw = (json.dumps(policy, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        files.put(path, raw, "0400")
+        files.put(pin, (files.digest(raw).split(":")[1]+"\n").encode(), "0400")
+
+    def check_policy(self, path, pin, expected):
+        raw = path.read_bytes()
+        self.assertEqual(json.loads(raw), expected)
+        self.assertEqual(pin.read_text().strip(), files.digest(raw).split(":")[1])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o400)
+
+    def test_install_and_back_keep_the_current_scoring_digest_on_both_hosts(self):
+        for host in ("mac", "nodeb"):
+            for release, score in (("before-change", "b"*64), ("after-change", "e"*64)):
+                with self.subTest(host=host, release=release):
+                    self.host = host
+                    self.policy_setup(host+release, host == "mac", score)
+                    store = self.home/(host+release)
+                    short, long = (json.loads(p.read_bytes()) for p in (self.short, self.long))
+                    files.backup(self.half, store)
+                    files.place(self.half, store)
+                    installed_short = json.loads(json.dumps(short))
+                    installed_short["workflows"]["declared-command"]["module_sha256"] = self.AFTER["short_module"]
+                    self.check_policy(self.short, self.short_pin, installed_short)
+                    installed_long = json.loads(json.dumps(long))
+                    installed_long["workflows"]["declared-command"].update(
+                        launch_sha256=self.AFTER["launch_sha256"], verify_sha256=self.AFTER["verify_sha256"], environment_sha256=self.AFTER["catalogue"])
+                    self.check_policy(self.long, self.long_pin, installed_long)
+                    files.restore(self.half, store)
+                    self.check_policy(self.short, self.short_pin, short)
+                    self.check_policy(self.long, self.long_pin, long)
+                    self.rows.pop()
+
+    def test_back_after_the_scoring_policy_changes_uses_the_new_scoring_digest(self):
+        self.policy_setup("changed", True, "b"*64)
+        store = self.home/"backup"
+        files.backup(self.half, store, (self.short, self.short_pin, self.long, self.long_pin))  # earlier installers saved full copies
+        files.place(self.half, store)
+        policy = json.loads(self.short.read_bytes())
+        policy["workflows"]["peer-scorer"]["module_sha256"] = "e"*64
+        self.seal(self.short, self.short_pin, policy)
+        files.restore(self.half, store)
+        policy["workflows"]["declared-command"]["module_sha256"] = self.BEFORE["short_module"]
+        self.check_policy(self.short, self.short_pin, policy)
+
+    def test_a_torn_pair_can_finish_or_reverse_without_touching_scoring(self):
+        self.policy_setup("interrupted", True, "e"*64)
+        store = self.home/"backup"
+        before = json.loads(self.short.read_bytes())
+        files.backup(self.half, store)
+        put = files.put
+
+        def cut(target, *args):
+            if target == self.short_pin:
+                raise OSError("before the new seal")
+            put(target, *args)
+
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                with patch.object(files, "put", side_effect=cut), self.assertRaises(OSError):
+                    files.place(self.half, store)
+                if not undo:
+                    files.place(self.half, store)
+                    installed = json.loads(self.short.read_bytes())
+                    self.assertEqual(installed["workflows"]["peer-scorer"], before["workflows"]["peer-scorer"])
+                files.restore(self.half, store)
+                self.check_policy(self.short, self.short_pin, before)
+
 
 class Station(Folder):
     """A made-up remote node: nodeb_place.py and systemctl write down what they were asked, and when."""
@@ -753,6 +930,45 @@ class Both(Station):
         self.assert_as_before()
         self.assertEqual(self.run_it("apply")[0], 0)                            # and once more, with the same backup
 
+    def test_check_apply_and_back_with_an_independent_scoring_install(self):
+        old, new = (json.dumps(pins).encode() for pins in (JobPolicy.BEFORE, JobPolicy.AFTER))
+        station = (("mac", self.home, self.half, "jobs"), ("nodeb", self.root, self.far_half, "jobs-nodeb"))
+        for host, root, half, place in station:
+            code = root / "jobs/code"
+            code.mkdir(parents=True)
+            setup = (RUNTIME / "resident/jobs/setup.py").read_text()
+            # NODEB's fake login runs on this Mac. Choose the real NODEB paths in that copy.
+            setup = setup.replace('MAC = sys.platform == "darwin"', f"MAC = {host == 'mac'}")
+            (code / "setup.py").write_text(setup)
+            pins = code / "pins.json"
+            files.put(pins, old, "0400")
+            table = files.load(half)
+            table["rows"].append(dict(name=place + "/pins.json", target=str(pins), file="job-pins",
+                                      old=files.digest(old), old_mode="0400", new=files.digest(new), mode="0400", inplace=False))
+            (half / "files/job-pins").write_bytes(new)
+            (half / "table.json").write_text(json.dumps(table))
+
+        for release in ("first", "second"):
+            with self.subTest(release=release):
+                score = self.root / "nodeb-eval/code/workflows"
+                untouched = [score / name for name in ("peer-scorer.py", "peer-scorer/tickets.json", "peer-scorer/reruns.json", "peer-scorer/kit/known/example")]
+                for path in untouched:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    files.put(path, (release + path.name).encode(), "0400")
+                initial = [path.read_bytes() for path in untouched]
+                score_digest = files.digest(initial[0]).removeprefix("sha256:")
+                policies = [JobPolicy.policy_documents(root, host == "mac", score_digest)[:2] for host, root, _, _ in station]
+                for verb, expected in (("check", JobPolicy.BEFORE), ("apply", JobPolicy.AFTER), ("back", JobPolicy.BEFORE)):
+                    code, said = self.run_it(verb)
+                    self.assertEqual(code, 0, said)
+                    self.assertEqual([path.read_bytes() for path in untouched], initial)
+                    for short, pin in policies:
+                        raw = short.read_bytes()
+                        workflows = json.loads(raw)["workflows"]
+                        self.assertEqual(workflows["peer-scorer"]["module_sha256"], score_digest)
+                        self.assertEqual(workflows["declared-command"]["module_sha256"], expected["short_module"])
+                        self.assertEqual(pin.read_text().strip(), files.digest(raw).removeprefix("sha256:"))
+
     def test_seat_unit_is_packaged_installed_and_restored_with_a_reload_notice(self):
         name = "lf-dev-seat.service"
         target = self.home / ".config/systemd/user" / name
@@ -965,8 +1181,8 @@ class Both(Station):
     def test_a_signal(self):
         """The handler itself is called: no signal is sent."""
         real = files.place
-        def told(folder):
-            real(folder)
+        def told(folder, store):
+            real(folder, store)
             hotfix.signal.getsignal(hotfix.signal.SIGTERM)(hotfix.signal.SIGTERM, None)
         was = hotfix.signal.getsignal(hotfix.signal.SIGTERM)
         with patch.object(files, "place", told):
@@ -1027,8 +1243,8 @@ class Both(Station):
 
     def test_too_long_on_this_mac(self):
         real = files.place
-        def slow(folder):
-            real(folder)
+        def slow(folder, store):
+            real(folder, store)
             self.now.deadline = time.time() - 1
         with patch.object(files, "place", slow):
             code, said = self.run_it("apply")
@@ -1099,7 +1315,7 @@ class Both(Station):
         self.assert_as_before()
 
     def test_a_mixture_does_not_start(self):
-        def torn(folder):
+        def torn(folder, store):
             files.put(self.live / "a.py", b"somebody else", "0400")
             raise OSError("disk")
         with patch.object(files, "place", torn):

@@ -5,7 +5,7 @@ from order_model import (MIB,GIB,GEN,GLOBAL,KEY,RUN,SHA,bounded,shaped,matches,
 
 # Capacity is a limit on business reservations, not the size advertised by a native stub.
 # The development role has no grant provider here. A separate release must supply one.
-LIMITS={"long":(4,16384,16384),"short":(4,40960,4096),"development":(4,16384,30720)}
+LIMITS={"long":(4,16384,16384),"short":(4,40960,16384),"development":(4,16384,30720)}
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,11 @@ def fit(allocations, request, facts, reserved, siblings, protected, *, same_devi
     if facts["swap_free"]<=0: gaps.append("host-swap-exhausted")
     if 4*(facts["root_used"]+root)>=3*(facts["root_used"]+facts["root_available"]):
         gaps.append("root-disk-75-percent")
+    if request.role=="short" and request.data>4*GIB and not same_device:
+        data_used=facts["data_used"]
+        reject(bounded(data_used,0,2**63-1),"invalid target disk measurement")
+        if 4*(data_used+data)>=3*(data_used+facts["data_available"]):
+            gaps.append("data-disk-75-percent")
     if root_free<20*GIB: gaps.append("root-free-20GiB")
     if data_free<4*GIB: gaps.append("data-free-4GiB")
     for disk in ("root","data"):

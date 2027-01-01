@@ -141,9 +141,33 @@ def bookings_ok(now):
     is not overdue. The reason of a failure is in the record."""
     try:
         row = state(BOOKINGS)
-        return row["ok"] is True and row["at"] - 5 <= now <= row["again_at"] + 60
+        return (row["ok"] is True and type(row["at"]) is int and type(row["again_at"]) is int
+                and row["at"] - 5 <= now <= row["again_at"] + 60)
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def bookings_reason(now):
+    """Failure reason from jobs/bookings.json, normalized and truncated to 200 characters."""
+    try:
+        row = state(BOOKINGS)
+    except (OSError, ValueError) as error:
+        text = f"cannot read bookings.json ({type(error).__name__})"
+    else:
+        if type(row) is not dict:
+            text = "bookings.json is not a JSON object"
+        elif row.get("ok") is not True:
+            raw = row.get("reason")
+            text = " ".join(raw.split()) if type(raw) is str and raw.strip() else "refresh failed without reason"
+        elif type(row.get("at")) is not int or type(row.get("again_at")) is not int:
+            text = "invalid timestamp in bookings.json"
+        elif now < row["at"] - 5:
+            text = f"bookings.json timestamp ahead of clock (at={row['at']}, now={now})"
+        elif now > row["again_at"] + 60:
+            text = f"refresh overdue by {now - row['again_at']}s"
+        else:
+            return ""
+    return text[:200]
 
 
 def investigation_ok(now):
@@ -218,10 +242,15 @@ def main():
         if not ok:
             failures[component] = {"since": starts, "sent": old.get("sent", False)}
         if active or (ok and old.get("sent")):
+            summary = "Resident infrastructure health check: " + component
+            if component == "nodeb_bookings" and not ok:
+                reason = bookings_reason(now)
+                if reason:
+                    summary += ": " + reason
             alerts.append((component, ok, {
                 "labels": {"alertname": NAMES[component], "job": "agent-infra-resident-health",
                            "severity": "warning" if component in PATIENCE else "critical"},
-                "annotations": {"summary": "Resident infrastructure health check: " + component},
+                "annotations": {"summary": summary},
                 "startsAt": timestamp(starts), "endsAt": timestamp(now if ok else now + 180),
             }))
     delivery_error = None

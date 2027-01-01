@@ -17,7 +17,7 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
 # Import the original commissioned relay from this site, with its pinned public code digest.
-ROUTE_ROOT = {501: Path("@@MAC_HOME@@"), 1010: Path("@@NODEB_HOME@@")}
+ROUTE_ROOT = {int("@@MAC_OPERATOR_UID@@"): Path("@@MAC_HOME@@"), int("@@REMOTE_OPERATOR_UID@@"): Path("@@NODEB_HOME@@")}
 import os
 from hashlib import sha256
 

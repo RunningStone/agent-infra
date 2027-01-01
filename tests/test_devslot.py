@@ -2,13 +2,16 @@
 from tests.runtime_fixture import RUNTIME
 import asyncio
 import contextlib
+import errno
 import hashlib
 import importlib
 import io
 import json
 import os
 import re
+import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -518,6 +521,67 @@ class BrokerTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.pod.cancelled)
         self.assertEqual([], FakeGroup.made)
 
+    async def test_note_accepts_steps_validates_truncates_and_caps(self):
+        activity_before = self.broker.last_activity
+        with mock.patch.object(broker, "peer", side_effect=[201, 202] + [203] * 12 + list(range(300, 600))):
+            for branch in ("agents", "jobs"):
+                self.branch = branch
+                c = await Talk.open(self.pub, op="note", v=1, kind="routed", label="pytest\x00\n",
+                                    why="rewritten\x1b[31m", command="/srv/work/test_a.py\r\n pytest -q")
+                self.assertEqual({"ev": "noted"}, await c.hear())
+                self.assertIsNone(await c.hear())
+
+            for branch in ("main", None):
+                self.branch = branch
+                c = await Talk.open(self.pub, op="note", v=1, kind="missed", label="pytest", why="outside", command="pytest")
+                self.assertIsNone(await c.hear())
+
+            self.branch = "agents"
+            bad_payloads = [
+                dict(op="note", v=2, kind="routed", label="p", why="w", command="c"),
+                dict(op="note", v=True, kind="routed", label="p", why="w", command="c"),
+                dict(op="note", v=1, kind="other", label="p", why="w", command="c"),
+                dict(op="note", v=1, kind="missed", label=123, why="w", command="c"),
+                dict(op="note", v=1, kind="missed", label="p", why=None, command="c"),
+                dict(op="note", v=1, kind="missed", label="p", why="w", command=["c"]),
+                dict(op="note", v=1, kind="missed", label="p", why="w"),
+                dict(op="note", v=1, kind="missed", label="p", why="w", command="c", extra="x"),
+            ]
+            for bad in bad_payloads:
+                c = await Talk.open(self.pub, **bad)
+                self.assertIsNone(await c.hear(), bad)
+            self.assertEqual({"routed": 2, "missed": 0}, self.broker.note_counts)
+            self.assertEqual(("pytest", "rewritten[31m", "/srv/work/test_a.py pytest -q"),
+                             (self.broker.notes[0]["label"], self.broker.notes[0]["why"], self.broker.notes[0]["command"]))
+
+            # Duplicate (same pid + command) replies noted but does not inflate counts; different pid counts.
+            for _ in range(2):
+                dup = await Talk.open(self.pub, op="note", v=1, kind="missed",
+                                      label="L" * 80, why="W" * 200, command="C" * 500)
+                self.assertEqual({"ev": "noted"}, await dup.hear())
+            self.assertEqual({"routed": 2, "missed": 1}, self.broker.note_counts)
+            self.assertEqual((40, 120, 300), (len(self.broker.notes[-1]["label"]),
+                                              len(self.broker.notes[-1]["why"]),
+                                              len(self.broker.notes[-1]["command"])))
+
+            # Exceeding 200 entries stores only 200 notes while keeping total counts, and never changes closed_why/last_activity/commands.
+            for i in range(205):
+                kind = "routed" if i % 2 == 0 else "missed"
+                c = await Talk.open(self.pub, op="note", v=1, kind=kind, label=f"p{i}", why=f"r{i}", command=f"cmd {i}")
+                self.assertEqual({"ev": "noted"}, await c.hear())
+            self.assertEqual(200, len(self.broker.notes))
+            self.assertEqual(208, sum(self.broker.note_counts.values()))
+            self.assertEqual(activity_before, self.broker.last_activity)
+            self.assertEqual({}, self.broker.commands)
+            self.assertIsNone(self.broker.closed_why)
+
+            # Notes arriving after closed_why do not alter closed_why or block a run/close.
+            self.broker.closed_why = "开发位被收回"
+            late = await Talk.open(self.pub, op="note", v=1, kind="routed", label="late", why="late", command="pytest")
+            self.assertEqual({"ev": "noted"}, await late.hear())
+            self.assertEqual("开发位被收回", self.broker.closed_why)
+            self.assertEqual(activity_before, self.broker.last_activity)
+
 
 class HookTest(unittest.TestCase):
     ON = {"DEVSLOT_RUN": "/opt/a b/devslot_run.py", "DEVSLOT_SOCKET": "/run/x"}
@@ -528,15 +592,24 @@ class HookTest(unittest.TestCase):
         "cat <<EOF > f\npytest\nEOF\npytest a": "cat <<EOF > f\npytest\nEOF\n@ pytest a",
         "(cd x && make -j4)": "(cd x && @ make -j4)", "npm run test:unit": "@ npm run test:unit",
         "$PY -m unittest": "@ $PY -m unittest", "2>/dev/null pytest": "2>/dev/null @ pytest",
-        "uv run pytest": "@ uv run pytest", "sleep 5 & pytest &": "sleep 5 & @ pytest &"}
-    SAME = ["echo pytest", "git commit -m 'run pytest'", "x=$(pytest -q)", "npm install", "python3 foo.py", "A=(1 2); pytest",
-            "pytest --version", "grep -rn pytest . # pytest", "ls | xargs pytest", "echo 'pytest", "cat <<EOF\npytest",
+        "uv run pytest": "@ uv run pytest", "sleep 5 & pytest &": "sleep 5 & @ pytest &",
+        "x=$(pytest -q)": "x=$(@ pytest -q)", "A=(1 2); pytest": "A=(1 2); @ pytest",
+        "ls | xargs pytest": "ls | @ xargs pytest",
+        "time pytest -q": "time @ pytest -q", "time -p pytest | cat": "time -p @ pytest | cat",
+        "TIMEFORMAT=slot; time FOO=1 pytest": "TIMEFORMAT=slot; time FOO=1 @ pytest",
+        "env time -o runtime.log pytest": "@ env time -o runtime.log pytest",
+        "/usr/bin/time -o runtime.log pytest": "@ /usr/bin/time -o runtime.log pytest",
+        "cat <<'EOF' | bash\npytest -q\nEOF": "cat <<'EOF' | @ bash\npytest -q\nEOF",
+        "bash <<< 'pytest -q'": "@ bash <<< 'pytest -q'"}
+    SAME = ["echo pytest", "git commit -m 'run pytest'", "npm install", "python3 foo.py",
+            "pytest --version", "grep -rn pytest . # pytest", "echo 'pytest", "cat <<EOF\npytest",
             "@/devslot_run.py pytest", "cat tests/run_test.sh", "", "$(", "`"]
 
     def test_rewrites_only_test_commands(self):
         for before, after in self.CHANGED.items():
-            self.assertEqual(after, hook.rewrite(before, "@"))
-            self.assertEqual(after, hook.rewrite(after.replace("@", "@"), "@") if "@" not in before else after)
+            with self.subTest(before=before):
+                self.assertEqual(after, hook.rewrite(before, "@"))
+                self.assertEqual(after, hook.rewrite(after, "@"))
         for text in self.SAME:
             self.assertEqual(text, hook.rewrite(text, "@"))
 
@@ -555,6 +628,160 @@ class HookTest(unittest.TestCase):
         told = hook.answer(dict(event, turn_id="1"), self.ON)["hookSpecificOutput"]
         self.assertEqual("allow", told["permissionDecision"])
         self.assertNotIn("timeout", told["updatedInput"])
+
+    def test_sanitized_commands(self):
+        fixtures = Path(__file__).parent / "dev_slot/hook-commands.jsonl"
+        for row in map(json.loads, fixtures.read_text(encoding="utf-8").splitlines()):
+            before = row["command"]
+            with self.subTest(command=before), tempfile.TemporaryDirectory() as root:
+                for name, source in row.get("files", {}).items():
+                    path = Path(root, name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(source, encoding="utf-8")
+                runner = self.ON["DEVSLOT_RUN"]
+                prefix = "/usr/bin/python3 -IS '/opt/a b/devslot_run.py'"
+                after, plan = hook.inspect(before, prefix, root, runner)
+                self.assertEqual(row["expect"] == "该改", after != before)
+                kind = row.get("kind", "routed" if after != before else None)
+                note = plan.note(before)
+                self.assertEqual(kind, note["kind"] if note else None)
+                self.assertEqual(after, hook.inspect(after, prefix, root, runner)[0])
+
+    def test_reads_literal_scripts_across_directories_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as parent:
+            cwd = Path(parent, "project")
+            cwd.mkdir()
+            outside = Path(parent, "external script.sh")
+            outside.write_text("pytest\n")
+            python = Path(parent, "external.py")
+            python.write_text("import unittest; unittest.main()\n")
+            (cwd / "outside.sh").symlink_to(outside)
+            (cwd / "external").symlink_to(parent, target_is_directory=True)
+            before = (f"bash {shlex.quote(str(outside))}", f"python3 {shlex.quote(str(python))}", "bash outside.sh",
+                      "bash 'external/external script.sh'", "bash '../external script.sh'")
+            for command in before:
+                with self.subTest(command=command):
+                    self.assertEqual("@ " + command, hook.rewrite(command, "@", cwd))
+            link = Path(parent, "project-link")
+            link.symlink_to(cwd, target_is_directory=True)
+            self.assertEqual("@ bash outside.sh", hook.rewrite("bash outside.sh", "@", link))
+            activate = Path(parent, "activate")
+            activate.write_text("export BIN=tools\n")
+            command = f"source {shlex.quote(str(activate))}"
+            for suffix, kind in ((" && ls", None), (" && pytest", "routed")):
+                after, plan = hook.inspect(command + suffix, "@", cwd)
+                self.assertEqual(command + suffix.replace("pytest", "@ pytest"), after)
+                self.assertEqual(kind, plan.note(command + suffix)["kind"] if kind else plan.note(command + suffix))
+
+    def test_skips_special_inaccessible_or_oversize_scripts(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            cwd = Path(cwd)
+            os.mkfifo(cwd / "fifo.sh")
+            (cwd / "large.sh").write_text("#" * hook.SCRIPT_LIMIT + "\npytest\n")
+            for name in ("fifo.sh", "large.sh", '"$FILE"'):
+                with self.subTest(name=name):
+                    before = f"bash {name}"
+                    after, plan = hook.inspect(before, "@", cwd)
+                    self.assertEqual(before, after)
+                    self.assertEqual("missed", plan.note(before)["kind"])
+            with mock.patch.object(hook, "read_script", side_effect=PermissionError(errno.EACCES, "denied")):
+                before = "python3 helper.py"
+                after, plan = hook.inspect(before, "@", cwd)
+                self.assertEqual(before, after)
+                self.assertEqual("missed", plan.note(before)["kind"])
+
+    def test_preserves_command_substitution_bytes_timing_and_stdin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            runner = root / "devslot_run.py"
+            runner.write_text("import os, sys\nsys.stderr.write('runner note\\n')\nos.execvp(sys.argv[1], sys.argv[1:])\n")
+            test = root / "pytest"
+            test.write_text("#!/bin/sh\nprintf 'A\\377\\n\\nB\\n\\n'\n")
+            test.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"])
+            prefix = "/usr/bin/python3 -IS " + str(runner)
+            # Newer interpreters return 5 for an empty unittest suite.
+            case = 'type("Probe", (unittest.TestCase,), {"test_ok": lambda self: self.assertTrue(True)})'
+            test_commands = (
+                """result="$(pytest -q)"; printf '%s' "$result" """,
+                "TIMEFORMAT='shell timing'; time FOO=1 pytest | cat",
+                "python3 - <<'PY'\nimport unittest\nprint('stdin reached Python')\nunittest.main()\nPY",
+                "cat <<'EOF' | bash\npytest -q\nEOF",
+                "cat <<'PY' | python3 -\nimport unittest\nprint('piped body')\nunittest.main()\nPY",
+                "bash <<< 'pytest -q'",
+                "python3 - <<< 'import unittest; print(\"here-string\"); unittest.main()'",
+            )
+            for before in test_commands:
+                before = before.replace("unittest.main()", "Probe = " + case + "; unittest.main()")
+                with self.subTest(command=before):
+                    after = hook.rewrite(before, prefix, root)
+                    original, routed = [subprocess.run(["/bin/bash", "-c", command], env=env, cwd=root,
+                                                       capture_output=True, check=True) for command in (before, after)]
+                    self.assertNotEqual(before, after)
+                    self.assertEqual(original.stdout, routed.stdout)
+                    self.assertTrue(routed.stderr.startswith(b"runner note\n"))
+                    if before.startswith("TIMEFORMAT"):
+                        self.assertIn(b"shell timing", original.stderr)
+                        self.assertIn(b"shell timing", routed.stderr)
+
+    def test_sends_one_note_and_prefers_missed(self):
+        command = "pytest --collect-only; find . -exec pytest {} +"
+        with mock.patch.object(hook, "send_note") as send:
+            output = hook.answer({"tool_input": {"command": command}}, self.ON)
+            send.assert_called_once()
+            path, note, _deadline = send.call_args.args
+            self.assertEqual(self.ON["DEVSLOT_SOCKET"], path)
+            self.assertEqual(dict(op="note", v=1, kind="missed", label="pytest",
+                                  why="find 的执行动作保留原命令", command=command), note)
+            self.assertIn(command, output["systemMessage"])
+            self.assertTrue(output["hookSpecificOutput"]["updatedInput"]["command"].endswith(command))
+
+    def test_old_socket_and_slow_reply_keep_rewrite(self):
+        with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as server:
+            path = str(Path(root, "sock"))
+            server.bind(path)
+            server.listen()
+            held = threading.Event()
+            received = []
+
+            def listen():
+                for slow in (False, True):
+                    with server.accept()[0] as client, client.makefile("rb") as stream:
+                        received.append(json.loads(stream.readline()))
+                        if slow:
+                            held.wait(3)
+
+            worker = threading.Thread(target=listen, daemon=True)
+            worker.start()
+            try:
+                env = dict(os.environ, **dict(self.ON, DEVSLOT_SOCKET=path))
+                for _ in range(2):
+                    result = subprocess.run(
+                        [sys.executable, "-IS", str(SWITCH / "agent/hook.py")],
+                        input=json.dumps({"tool_input": {"command": "pytest"}}), text=True,
+                        capture_output=True, env=env, check=True, timeout=2)
+                    output = json.loads(result.stdout)
+                    self.assertIn("devslot_run.py", output["hookSpecificOutput"]["updatedInput"]["command"])
+            finally:
+                held.set()
+                worker.join(3)
+            self.assertEqual([dict(op="note", v=1, kind="routed", label="pytest",
+                                   why="测试或构建程序", command="pytest")] * 2, received)
+
+    def test_embedded_hooks_match_source_bytes(self):
+        source = (SWITCH / "agent/hook.py").read_bytes()
+        import hashlib
+        import runpy
+        from tests.runtime_fixture import CONSTANTS
+        update = runpy.run_path(str(SWITCH.parent / "sync-hook.py"))["update"]
+        roles = [{"id": "example-nodeb-takt-" + name, "hooks": [{"id": "nodeb-takt-pre-tool", "script": ""}]}
+                 for name in ("implement", "review", "design")]
+        config = {"runtimeAssets": {"sha256": {"hook.py": ""}}}
+        update(roles, config, CONSTANTS, {"agent/hook.py": source})
+        self.assertEqual(config["runtimeAssets"]["sha256"]["hook.py"], "sha256:" + hashlib.sha256(source).hexdigest())
+        scripts = {role["id"]: item["script"].encode("utf-8")
+                   for role in roles for item in role.get("hooks", []) if item["id"] == "nodeb-takt-pre-tool"}
+        self.assertEqual({"example-nodeb-takt-" + name: source for name in ("implement", "review", "design")}, scripts)
 
 
 class SeatTest(unittest.TestCase):
@@ -889,7 +1116,165 @@ class WholeTest(Whole):
         value = self.receipt()
         self.assertEqual([("t1", "finished")], [(step["task_id"], step["outcome"]) for step in value["steps"]])
         self.assertEqual("MEMORY", value["stop_reason"])
-        self.assertEqual(1, len(json.loads((self.folder / "io/summary.json").read_text())["tasks"]))
+        summary = json.loads((self.folder / "io/summary.json").read_text())
+        self.assertEqual(1, len(summary["tasks"]))
+        self.assertEqual("unreported", summary["test_route_verdict"])
+        self.assertIn("没看到测试命令", summary["test_route_note"])
+        self.assertIn("钩子没有报过到", summary["test_route_note"])
+        self.assertEqual("unreported", value["test_route_verdict"])
+        self.assertNotIn("test_route_note", value)
+
+    async def send_note(self, **payload):
+        reader, writer = await asyncio.open_unix_connection(str(self.folder / "io/broker.sock"))
+        try:
+            writer.write((json.dumps(payload) + "\n").encode())
+            await writer.drain()
+            raw = await reader.readline()
+            return json.loads(raw) if raw else None
+        finally:
+            writer.close()
+
+    async def test_hook_process_reports_one_rewrite_and_one_miss_in_the_close_receipts(self):
+        await self.until(lambda now: now["accepting"])
+        routed, missed = "pytest -q", "out=$(pytest 2>&1 | tail -5)"
+        environment = dict(os.environ, DEVSLOT_RUN=str(SWITCH / "devslot_run.py"),
+                           DEVSLOT_SOCKET=str(self.folder / "io/broker.sock"))
+        results = []
+        with mock.patch.object(broker, "peer", return_value=101), \
+                mock.patch.object(self.main.broker, "branch_of", return_value="agents"):
+            for command in (routed, missed):
+                hook_process = await asyncio.create_subprocess_exec(
+                    sys.executable, "-IBS", str(SWITCH / "agent/hook.py"), env=environment,
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                event = dict(tool_input=dict(command=command), cwd=str(self.folder))
+                out, err = await asyncio.wait_for(hook_process.communicate(json.dumps(event).encode()), 5)
+                self.assertEqual(hook_process.returncode, 0, err.decode())
+                results.append(json.loads(out))
+        self.assertIn("devslot_run.py", results[0]["hookSpecificOutput"]["updatedInput"]["command"])
+        self.assertIn("systemMessage", results[1])
+        self.assertNotIn("hookSpecificOutput", results[1])
+
+        self.write(state="DRAINING", reason="IDLE")
+        self.assertEqual(0, await asyncio.wait_for(self.running, 10))
+        notes = json.loads((self.folder / "io/hook-notes.json").read_bytes())
+        self.assertEqual([(note["kind"], note["command"]) for note in notes["notes"]],
+                         [("routed", routed), ("missed", missed)])
+        counts = tuple(notes[key] for key in ("routed", "missed", "takt_submitted"))
+        self.assertEqual(counts, (1, 1, 0))
+        summary = json.loads((self.folder / "io/summary.json").read_bytes())
+        for receipt in (self.receipt(), summary):
+            self.assertEqual(tuple(receipt[key] for key in ("hook_routed", "hook_missed", "takt_submitted")), counts)
+            self.assertEqual(receipt["test_route_verdict"], "warn")
+
+    async def test_close_reports_notes_with_zero_takt_submits_and_never_delays_idle(self):
+        await self.until(lambda now: now["accepting"])
+        with mock.patch.object(broker, "peer", return_value=101), \
+                mock.patch.object(self.main.broker, "branch_of", return_value="agents"):
+            self.main.broker.last_activity = 100.0
+            self.main.gate.last_activity = 100.0
+            res = await self.send_note(op="note", v=1, kind="missed", label="pytest",
+                                       why="wrapper script", command="/secret/repo/path/run.sh pytest")
+            self.assertEqual({"ev": "noted"}, res)
+            self.assertEqual(100.0, self.main.broker.last_activity)
+            self.assertEqual(100.0, self.main.gate.last_activity)
+
+            # Late note right after closing starts does not alter closed_why or exit code.
+            self.write(state="DRAINING", reason="IDLE", stop_at=time.time() + 60)
+            self.main.broker.cut("开发位正在收尾")
+            await self.send_note(op="note", v=1, kind="routed", label="unittest",
+                                 why="matched", command="/secret/other/path python3 -m unittest")
+            self.assertEqual("开发位正在收尾", self.main.broker.closed_why)
+        self.assertEqual(0, await asyncio.wait_for(self.running, 20))
+
+        receipt = self.receipt()
+        summary = json.loads((self.folder / "io/summary.json").read_text())
+        notes_path = self.folder / "io/hook-notes.json"
+        self.assertEqual(0o600, notes_path.stat().st_mode & 0o777)
+        notes = json.loads(notes_path.read_text())
+        self.assertEqual(2, notes["kept"])
+        self.assertIn("/secret/repo/path/run.sh", json.dumps(notes))
+        self.assertEqual(["wrapper script"], notes["missed_reasons"])
+        self.assertEqual((1, 1, 0, "warn"),
+                         (summary["hook_routed"], summary["hook_missed"],
+                          summary["takt_submitted"], summary["test_route_verdict"]))
+        self.assertEqual((1, 1, 0, "warn"),
+                         (receipt["hook_routed"], receipt["hook_missed"],
+                          receipt["takt_submitted"], receipt["test_route_verdict"]))
+        for doc in (summary, receipt):
+            self.assertNotIn("missed_reasons", doc)
+            self.assertNotIn("/secret/", json.dumps(doc))
+            self.assertNotIn("wrapper script", json.dumps(doc))
+        self.assertEqual(supervisor.ROUTE_NOTES["warn"], summary["test_route_note"])
+        self.assertNotIn("test_route_note", receipt)
+
+    async def test_close_records_missed_with_takt_submits_and_no_tests_without_steps(self):
+        await self.until(lambda now: now["accepting"])
+        self.main.broker.records.append(dict(outcome="finished", takt_job="j1", started_at=1, ended_at=2, exit_code=0))
+        with mock.patch.object(broker, "peer", return_value=101), \
+                mock.patch.object(self.main.broker, "branch_of", return_value="jobs"):
+            self.assertEqual({"ev": "noted"}, await self.send_note(
+                op="note", v=1, kind="missed", label="make", why="/fixture/private/why", command="cd /fixture && make test"))
+        self.write(state="DRAINING", reason="IDLE", stop_at=time.time() + 60)
+        self.assertEqual(0, await asyncio.wait_for(self.running, 20))
+        receipt = self.receipt()
+        summary = json.loads((self.folder / "io/summary.json").read_text())
+        self.assertEqual((0, 1, 1, "record"),
+                         (receipt["hook_routed"], receipt["hook_missed"],
+                          receipt["takt_submitted"], receipt["test_route_verdict"]))
+        self.assertNotIn("missed_reasons", receipt)
+        self.assertNotIn("/fixture/private/why", json.dumps(receipt))
+        self.assertNotIn("/fixture/private/why", json.dumps(summary))
+        self.assertEqual(supervisor.ROUTE_NOTES["record"], summary["test_route_note"])
+
+    async def test_close_without_notes_or_finished_steps_writes_no_tests(self):
+        await self.until(lambda now: now["accepting"])
+        self.write(state="DRAINING", reason="IDLE", stop_at=time.time() + 60)
+        self.assertEqual(0, await asyncio.wait_for(self.running, 20))
+        receipt = self.receipt()
+        summary = json.loads((self.folder / "io/summary.json").read_text())
+        self.assertEqual((0, 0, 0, "none"),
+                         (receipt["hook_routed"], receipt["hook_missed"],
+                          receipt["takt_submitted"], receipt["test_route_verdict"]))
+        self.assertEqual("没看到测试命令", summary["test_route_note"])
+
+    async def test_hook_notes_dir_or_audit_error_still_writes_formal_receipts(self):
+        await self.until(lambda now: now["accepting"])
+        (self.folder / "io/hook-notes.json").mkdir()
+        with mock.patch.object(self.main, "audit", side_effect=RuntimeError("boom")):
+            self.write(state="DRAINING", reason="IDLE", stop_at=time.time() + 60)
+            self.assertEqual(0, await asyncio.wait_for(self.running, 20))
+        receipt = self.receipt()
+        summary = json.loads((self.folder / "io/summary.json").read_text())
+        self.assertEqual((0, 0, 0, "audit_error"),
+                         (receipt["hook_routed"], receipt["hook_missed"],
+                          receipt["takt_submitted"], receipt["test_route_verdict"]))
+        self.assertEqual(supervisor.ROUTE_NOTES["audit_error"], summary["test_route_note"])
+        self.assertTrue((self.folder / "io/hook-notes.json").is_dir())
+
+    async def test_diagnostic_log_broken_pipe_and_put_draft_mode_cleanup(self):
+        await self.until(lambda now: now["accepting"])
+        # 1. Existing 0644 temp draft must be tightened to 0600 before writing, and unlinked on failure.
+        io = self.folder / "io"
+        draft = io / f".hook-notes.json.{os.getpid()}"
+        draft.write_text("")
+        draft.chmod(0o644)
+        supervisor.put(io / "hook-notes.json", {"ok": True}, mode=0o600)
+        self.assertEqual((io / "hook-notes.json").stat().st_mode & 0o777, 0o600)
+        (io / "hook-notes.json").unlink()
+        (io / "hook-notes.json").mkdir()
+        with mock.patch.object(os, "replace", side_effect=OSError("replace failed")):
+            with self.assertRaises(OSError):
+                supervisor.put(io / "tmp.json", {"a": 1}, mode=0o600)
+        self.assertFalse((io / f".tmp.json.{os.getpid()}").exists())
+
+        # 2. BrokenPipeError in diagnostic logging after formal receipts never blocks close or changes exit code.
+        with mock.patch.object(self.main, "log", side_effect=BrokenPipeError("closed pipe")), \
+                mock.patch.object(self.main, "audit", side_effect=RuntimeError("boom")):
+            self.main.receipt({"agents": 0, "jobs": 0, "takt": 0}, 0)
+        self.assertTrue((io / "summary.json").is_file())
+        self.assertTrue((io / "drain-receipt.json").is_file())
+        self.write(state="DRAINING", reason="IDLE", stop_at=time.time() + 60)
+        self.assertEqual(0, await asyncio.wait_for(self.running, 20))
 
     async def test_a_test_taken_back_midway_does_not_make_the_slot_look_cut(self):
         self.main.broker.records.append(dict(outcome="cut", takt_job="j", started_at=1, ended_at=2, exit_code=75))

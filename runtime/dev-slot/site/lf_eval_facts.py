@@ -199,8 +199,15 @@ class SiteSampler:
     def __call__(self, ledger):
         rows, coming = self.eval.rows(self.clock())
         for row in rows:
+            if type(row) is not dict or row.get("kind") not in ("eval_short", "eval_long") or not valid(row.get("run"), RUN):
+                raise Wait("unreadable @@DEFAULT_TEAM@@ occupancy")
             if row.get("phase") != "ACTIVE":
                 raise Wait("@@DEFAULT_TEAM@@ is starting or retiring: "+row["run"])
+            peak = row.get("memory_peak_bytes")
+            if not isint(peak, 1):
+                raise Wait("@@DEFAULT_TEAM@@ ticket "+row["run"]+" has no readable memory reservation")
+            if row["kind"] == "eval_short" and peak > 24576 * MIB:
+                raise Wait("exclusive short job holds NODEB: "+row["run"])
         value = self.booking(self.clock())
         ledger.update(booking_sha256=digest(value),
                       entries=sorted([e for e in ledger["entries"] if e["kind"] not in ("eval_short", "eval_long")]+rows,

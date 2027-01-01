@@ -11,7 +11,7 @@ import sys
 import time
 
 GEN = "@@GENERATION@@"
-SITE = {"mac": (501, "@@MAC_HOME@@"), "nodeb": (1010, "@@NODEB_HOME@@")}
+SITE = {"mac": (int("@@MAC_OPERATOR_UID@@"), "@@MAC_HOME@@"), "nodeb": (int("@@REMOTE_OPERATOR_UID@@"), "@@NODEB_HOME@@")}
 
 
 def need(ok, message):

@@ -118,6 +118,8 @@ class OriginalEntrance:
             found = self.standing(row, now, now)
             if found is None or not found[1]:
                 return None
+            if row.get("control_group") and row.get("phase") not in self.NOT_YET:
+                self._same(*self._unit_info(row))
             try:
                 most = max(size(one, key) for one in [row, *found[0]] for key in self.PEAK + self.RESERVED)
             except (ValueError, AttributeError):
@@ -149,7 +151,9 @@ class OriginalEntrance:
         found = self.standing(row, now, until)
         if found is None:
             return set()
-        at_work, _, coming = found
+        at_work, holds, coming = found
+        if holds and row.get("control_group") and row.get("phase") not in self.NOT_YET:
+            self._same(*self._unit_info(row))
         named = set().union(*(numbers(one.get(k)) for one in [row, *at_work] for k in self.NAMED))
         need(named or not coming and not row.get("lanes") and row.get("phase") in self.NO_CORES and all(one.get("phase") in self.NO_CORES for one in at_work),
              "holds something but names no cores")
@@ -163,28 +167,53 @@ class OriginalEntrance:
         memory = max(size(row, *self.RESERVED), sum(size(lane, *self.RESERVED) for lane in at_work), size(row, *self.PEAK, *self.RESERVED) if coming else 0)
         need(memory > 0, "holds something but names no memory")
         need(row.get("disk_mib") is None or type(row["disk_mib"]) is int and row["disk_mib"] >= 0, "disk_mib")
-        used = self.used(row) if holds and row.get("control_group") and row.get("phase") not in self.NOT_YET else 0
-        return dict(name=name, threads=self.cores(row, now, float("inf")), memory=memory, used=used, disk_mib=row.get("disk_mib"))
+        used, closing = self.usage(row) if holds and row.get("control_group") and row.get("phase") not in self.NOT_YET else (0, False)
+        out = dict(name=name, threads=self.cores(row, now, float("inf")), memory=memory, used=used, disk_mib=row.get("disk_mib"))
+        if closing:
+            out["closing"] = True
+        return out
+
+    @staticmethod
+    def _unit_info(row):
+        unit, dev, inode = row["control_group"], row["cgroup_dev"], row["cgroup_inode"]
+        need(type(unit) is str and unit.startswith("/") and ".." not in Path(unit).parts, "control_group")
+        need(type(dev) is int and type(inode) is int, "cgroup_dev")
+        return CGROUPS / unit[1:], (dev, inode)
+
+    @staticmethod
+    def _same(group, expected):
+        """True when the unit directory matches (dev, inode); None when absent. An error when another unit or file sits there."""
+        try:
+            info = group.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        need(stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == expected, "it says it runs, but its unit is gone or is another one")
+        return True
+
+    @classmethod
+    def usage(cls, row):
+        """(used_bytes_or_none, closing). Closing means the unit directory is gone or its cgroup.events has populated 0."""
+        group, expected = cls._unit_info(row)
+        if cls._same(group, expected) is None:
+            return 0, True
+        try:
+            events = dict(line.split() for line in (group / "cgroup.events").read_text().splitlines())
+            empty = events["populated"] == "0"
+        except (OSError, ValueError, KeyError):
+            empty = False
+        if cls._same(group, expected) is None or empty:
+            return 0, True
+        try:
+            stats = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+            found = int(stats["anon"]) + int(stats["shmem"]) + int(stats["kernel"]) - int(stats["slab_reclaimable"])
+        except (OSError, ValueError, KeyError):
+            found = None
+        if cls._same(group, expected) is None:
+            return 0, True
+        return found, False
 
     @staticmethod
     def used(row):
         """The memory of its unit that the kernel cannot take back: anonymous pages, shared memory and the kernel's own. The page cache is not in it,
-        because MemAvailable counts that as free. None when it cannot be read. An error when the unit is gone or is another one."""
-        unit = row["control_group"]
-        need(type(unit) is str and unit.startswith("/") and ".." not in Path(unit).parts, "control_group")
-        group = CGROUPS / unit[1:]
-
-        def same():
-            try:
-                info = group.stat()
-            except (FileNotFoundError, NotADirectoryError):
-                return False
-            return (info.st_dev, info.st_ino) == (row["cgroup_dev"], row["cgroup_inode"])
-        need(same(), "it says it runs, but its unit is gone or is another one")
-        try:
-            events, stats = (dict(line.split() for line in (group / file).read_text().splitlines()) for file in ("cgroup.events", "memory.stat"))
-            found, empty = int(stats["anon"]) + int(stats["shmem"]) + int(stats["kernel"]) - int(stats["slab_reclaimable"]), events["populated"] == "0"
-        except (OSError, ValueError, KeyError):
-            found, empty = None, False
-        need(same() and not empty, "it says it runs, but its unit is gone or is another one")
-        return found
+        because MemAvailable counts that as free. None when it cannot be read or 0 while closing. An error when the unit is another one."""
+        return OriginalEntrance.usage(row)[0]

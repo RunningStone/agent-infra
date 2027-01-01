@@ -1,6 +1,7 @@
 """Use a real connected TCP pair on loopback. No service manager or SSH calls."""
 from tests.runtime_fixture import RUNTIME
 from pathlib import Path
+import os
 import socket
 import subprocess
 import tempfile
@@ -181,7 +182,7 @@ class TransportChecks(unittest.TestCase):
 
     def test_stopped_without_plist(self):
         with patch.object(services,"label_pid",return_value=None), tempfile.TemporaryDirectory() as home:
-            services.agent("stopped","test","gui/501",Path(home))
+            services.agent("stopped","test",f"gui/{os.getuid()}",Path(home))
 
     def test_recovery_waits_for_detached_stop(self):
         import json, shlex, sys
@@ -228,7 +229,7 @@ print(json.dumps(dict(active=True,pid=123,ep_running=True)))
                     args[5]="example"
                     with patch.object(subprocess,"run",side_effect=local), \
                          patch.object(services,"tls_program",return_value=body.encode()), \
-                         patch.object(Path,"read_text",lambda path:body if path.name=="broker_host.py" else read(path)):
+                         patch.object(Path,"read_text",lambda path, **kw: body if path.name == "broker_host.py" else read(path, **kw)):
                         services.main(args)
                     self.assertEqual(remote.wait(timeout=7),0)
                 self.assertEqual((root/"state").read_text(),"up")

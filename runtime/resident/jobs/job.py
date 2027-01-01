@@ -485,7 +485,20 @@ def short_papers(job, now):
     files = [{"path": "spec.json", "bytes": len(job.raw), "sha256": S.digest(job.raw)}] + [{"path": "in/" + r["path"], "bytes": r["bytes"], "sha256": r["sha256"]} for r in job.s["inputs"]]
     request.update(schema="@@NAMESPACE@@.eval-order/1", environment="declared-command-1", output_dir="job", input_sha256=S.digest(S.encode({"schema": "@@NAMESPACE@@.eval-input/1", "files": files})))
     order = S.encode(request)
-    approval.update(schema="@@NAMESPACE@@.eval-approval/1", order_sha256=S.digest(order), not_after=min(job.s["finish_by"], begin + 86400))
+    end = min(job.s["finish_by"], begin + 86400)
+    limits = request["limits"]
+    if limits["disk_mib"] > 4096 or limits["seconds"] > 1260:
+        # The sealed renewal reader still uses the old order envelope. Drain
+        # these native tickets before even the first possible early rotation.
+        batch = renewal()
+        activated, expires = batch["activated_at"], batch["common_not_after"]
+        need(type(activated) is int and type(expires) is int and activated <= now < expires
+             and batch["renew_at"] == expires - 1200, "the active identity window is unreadable")
+        earliest = min(batch["renew_at"], expires - min(4 * 3600, (expires - activated) // 3))
+        end = min(end, earliest - 300)
+        if now + limits["seconds"] + 160 >= end:
+            raise Later("the expanded short ticket must finish and return before the next identity cut")
+    approval.update(schema="@@NAMESPACE@@.eval-approval/1", order_sha256=S.digest(order), not_after=end)
     return {"request.json": order, "approval.json": S.encode(approval)}
 
 
@@ -870,7 +883,7 @@ def step(job):
 def bookings():
     """Have NODEB count its shared booking table again when it is time, and write down for the health check what came of it. Holds nothing back."""
     try:
-        path, now = HOME / "bookings.json", int(time.time())
+        path, now, old = HOME / "bookings.json", int(time.time()), {}
         try:
             old = load(path, {})
             if old["at"] <= now < old["again_at"]:
@@ -882,6 +895,10 @@ def bookings():
             new["again_at"] += 0
         except (Later, *ERRORS) as why:
             new = {"ok": False, "reason": words_of(why), "again_at": now + SOON}
+            if type(old) is dict and type(old.get("closing")) is dict:
+                kept = {k: v for k, v in old["closing"].items() if type(k) is str and type(v) is int}
+                if kept:
+                    new["closing"] = kept
         store(path, {**new, "at": now})
     except Exception:
         pass

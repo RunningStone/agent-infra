@@ -8,7 +8,8 @@ import re
 from .preimage import STARTS as ORIGINS, PLAIN, pinned
 GRANT = "@@NAMESPACE_UPPER@@ShortGrant"
 RESET = "Reset@@NAMESPACE_UPPER@@ShortGrant"
-MAX_WALL = 1200
+LEGACY_MAX_WALL = 1200
+MAX_WALL = 1960
 GRACE = 160
 ROLE = "submit@submit"
 ID = re.compile(r"submit@submit#([1-9][0-9]*)\.0#([1-9][0-9]*)")
@@ -35,22 +36,22 @@ def require(ok, reason):
 def pred(values):
     return " && ".join(f'({name} =?= {json.dumps(value)})' for name,value in values.items())
 
-def rule():
+def rule(max_wall=LEGACY_MAX_WALL):
     claim = 'strcat("v1|", ' + ', "|", '.join('string('+key+')' for key in PARTS) + ')'
     tests = [pred(FIXED), "(NumJobStarts =?= 1)", "isString(GlobalJobId)", "isString(@@NAMESPACE_UPPER@@ContractSHA256)",
              "isInteger(AllowedExecuteDuration)", "isInteger(@@NAMESPACE_UPPER@@EvalSeconds)",
              f"(AllowedExecuteDuration =?= (@@NAMESPACE_UPPER@@EvalSeconds + {GRACE}))",
-             f"(AllowedExecuteDuration > {GRACE})", f"(AllowedExecuteDuration <= {MAX_WALL})",
+             f"(AllowedExecuteDuration > {GRACE})", f"(AllowedExecuteDuration <= {max_wall})",
              "isString("+GRANT+")", f"({GRANT} =?= {claim})",
              "((time() - JobCurrentStartDate) < AllowedExecuteDuration)"]
     # Only literal TRUE suppresses the normal hold. UNDEFINED and ERROR do not.
     return " && !((" + " && ".join(tests) + ") =?= TRUE)"
 
-def extend(raw):
+def extend(raw, max_wall=LEGACY_MAX_WALL):
     rows = raw.decode("ascii").splitlines(keepends=True)
     require(len(rows)==3 and rows[0]=="MAX_JOBS_RUNNING = 3\n" and rows[1].startswith("SYSTEM_PERIODIC_HOLD = ")
             and rows[2]=="SHADOW_LAZY_QUEUE_UPDATE = False\n", "unexpected input scope")
-    rows[1]=rows[1].removesuffix("\n")+rule()+"\n"
+    rows[1]=rows[1].removesuffix("\n")+rule(max_wall)+"\n"
     return ("".join(rows)+CONTROL).encode("ascii")
 
 def pair(label, root):
@@ -59,6 +60,9 @@ def pair(label, root):
 
 def short_only():
     return extend(PLAIN)
+
+def current_short():
+    return extend(PLAIN, MAX_WALL)
 
 def difference(a,b,frm,to):
     return "".join(difflib.unified_diff(a.decode("ascii").splitlines(True),b.decode("ascii").splitlines(True),

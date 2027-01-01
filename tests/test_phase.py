@@ -234,15 +234,16 @@ class OpenedTest(Base):
         self.assertEqual(asked, [("mac", {"local.someone.a": ["/a/code.py"]}), ("nodeb", {"b.service": ["/b/code.py", "/c/code.py"], "d.service": ["/d/code.py"]})])
 
     ONE = "local.agent-infra.no-such-service-20261230"
-    # 12-30 在生产用的这台 Mac 上只读问了一次 launchctl print gui/501/<上面这个不存在的名字>：退出 113，标准输出是空的，错误输出就是这两行
-    MISSING = (113, "", 'Bad request.\nCould not find service "local.agent-infra.no-such-service-20261230" in domain for user gui: 501\n')
-    HEAD = "gui/501/%s = {\n" % ONE
+    # launchctl reports the missing service and the operator's GUI domain on stderr.
+    DOMAIN = "gui/" + str(os.getuid())
+    MISSING = (113, "", f'Bad request.\nCould not find service "{ONE}" in domain for user gui: {os.getuid()}\n')
+    HEAD = DOMAIN + "/%s = {\n" % ONE
     MINE = {"launchctl": (0, HEAD + "\tstate = running\n\tpid = %d\n\tevents = {\n\t\tstate = 7\n\t}\n}\n"), "systemctl": (0, "LoadState=loaded\nActiveState=active\nMainPID=%d\n")}
     STOPPED = {"launchctl": ((0, HEAD + "\tstate = not running\n\truns = 3\n}\n"), MISSING), "systemctl": ((0, "MainPID=0\nLoadState=loaded\nActiveState=inactive\n"),)}
     # Mac 上说不准的：113 却没有点名是它、答的是别的服务、自己前后矛盾
-    UNSURE = ((113, ""), (113, "", "Bad request.\n"), (113, "", MISSING[2].replace(ONE, "local.someone.else")), (113, "", MISSING[2].replace(ONE, ONE + "-2")), (113, "", MISSING[2].replace("501", "502")),
-              (113, "", MISSING[2].replace("user gui: 501", "system")), (113, HEAD + "\tstate = running\n\tpid = %d\n}\n", MISSING[2]), (113, HEAD + "\tstate = running\n}\n", MISSING[2]), (0, "", MISSING[2]), (1, "", MISSING[2]), (0, ""),
-              (0, "gui/501/local.someone.else = {\n\tstate = not running\n}\n"), (0, "gui/501/local.someone.else = {\n\tstate = running\n\tpid = %d\n}\n"), (0, "gui/502/%s = {\n\tstate = not running\n}\n" % ONE),
+    UNSURE = ((113, ""), (113, "", "Bad request.\n"), (113, "", MISSING[2].replace(ONE, "local.someone.else")), (113, "", MISSING[2].replace(ONE, ONE + "-2")), (113, "", MISSING[2].replace(f"gui: {os.getuid()}", f"gui: {os.getuid() + 1}")),
+              (113, "", MISSING[2].replace(f"user gui: {os.getuid()}", "system")), (113, HEAD + "\tstate = running\n\tpid = %d\n}\n", MISSING[2]), (113, HEAD + "\tstate = running\n}\n", MISSING[2]), (0, "", MISSING[2]), (1, "", MISSING[2]), (0, ""),
+              (0, DOMAIN + "/local.someone.else = {\n\tstate = not running\n}\n"), (0, DOMAIN + "/local.someone.else = {\n\tstate = running\n\tpid = %d\n}\n"), (0, "gui/" + str(os.getuid() + 1) + "/%s = {\n\tstate = not running\n}\n" % ONE),
               (0, "\tstate = not running\n"), (0, HEAD + "\tstate = running\n}\n"), (0, HEAD + "\tstate = not running\n\tpid = 7\n}\n"), (0, HEAD + "\tstate = waiting\n}\n"), (0, HEAD + "\tstate = waiting\n\tpid = %d\n}\n"),
               (0, HEAD + "}\n"), (0, HEAD + "\tthing = {\n\t\tstate = not running\n\t}\n}\n"), (1, "", "no answer"), (3, "", "Could not find domain"), (1, HEAD + "\tstate = not running\n}\n"), (1, HEAD + "\tstate = running\n\tpid = %d\n}\n"))
 
@@ -257,9 +258,9 @@ class OpenedTest(Base):
             if isinstance(answer, Exception):
                 raise answer
             return subprocess.CompletedProcess(words, answer[0], answer[1].replace("%d", str(os.getpid())), answer[2] if len(answer) > 2 else "")
-        with mock.patch.object(subprocess, "run", ask), mock.patch.object(sys, "platform", {"launchctl": "darwin", "systemctl": "linux"}[system]), mock.patch.object(os, "getuid", return_value=501):
+        with mock.patch.object(subprocess, "run", ask), mock.patch.object(sys, "platform", {"launchctl": "darwin", "systemctl": "linux"}[system]):
             found = phase.started({self.ONE: [str(self.folder / "old.py"), str(self.folder / "new.py")]})[self.ONE]
-        self.assertEqual([words[:3] for words in asked], [{"launchctl": ["/bin/launchctl", "print", "gui/501/" + self.ONE], "systemctl": ["/usr/bin/systemctl", "--user", "show"]}[system]])
+        self.assertEqual([words[:3] for words in asked], [{"launchctl": ["/bin/launchctl", "print", self.DOMAIN + "/" + self.ONE], "systemctl": ["/usr/bin/systemctl", "--user", "show"]}[system]])
         return found
 
     def files(self):
@@ -318,7 +319,7 @@ class OpenedTest(Base):
             def ask(words, **more):
                 if words[0] in ("/usr/bin/systemctl", "/bin/launchctl"):
                     code, out, err = (*answer, "")[:3]
-                    return subprocess.CompletedProcess(words, code, out.replace("501", str(os.getuid())).replace("%d", str(os.getpid())), err.replace("501", str(os.getuid())))
+                    return subprocess.CompletedProcess(words, code, out.replace("%d", str(os.getpid())), err)
                 return subprocess.CompletedProcess(words, *ps) if ps and words[0] == "/bin/ps" else real(words, **more)
             with mock.patch.object(phase, "installed", INSTALLED), mock.patch.object(phase, "Plan", return_value=plan), mock.patch.object(phase, "check", return_value=({"不同": []}, 9)), \
                     mock.patch.object(phase, "ask", lambda host, program, values, programs: program(programs)), mock.patch.object(subprocess, "run", ask), \

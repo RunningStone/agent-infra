@@ -99,6 +99,10 @@ def tools(s):
     return row
 
 
+def has_score_lock(s, book):
+    return s["environment"] == "@@SCORE_ENV@@" and book and book["main"] == "physical-score.lock"
+
+
 def clearance(now, seconds):
     """The external @@EXTERNAL_WORKLOAD@@ line's written word that it starts nothing on this node during the whole run. The file is the one @@EXTERNAL_SCORER_STEM@@ uses."""
     path = SITE / "score/clearance.json"
@@ -111,10 +115,11 @@ def clearance(now, seconds):
 
 def heavy(limits):
     """The gaps that only a job of 16 GiB or more has."""
-    if limits["memory_mib"] < HEAVY:
+    memory = limits["memory_mib"]
+    if memory < HEAVY:
         return []
     return (["@@EXTERNAL_CLEARANCE_NAME@@-missing"] if not clearance(int(time.time()), limits["seconds"] + 160) else []) \
-        + (["memory-free-before-start"] if meminfo()["MemFree"] < limits["memory_mib"] * MIB * 3 // 4 else [])
+        + (["memory-free-before-start"] if memory <= 24576 and meminfo()["MemFree"] < memory * MIB * 3 // 4 else [])
 
 
 def open_lock(book, name):
@@ -159,7 +164,10 @@ def marker(order):
 
 def admit(order, facts, booked):
     """Extra gates on top of the shared-node rules. Returns the names of the gates that are still closed."""
-    row, gaps = tools(validate(order)), heavy(order["limits"])
+    s = validate(order)
+    row, gaps = tools(s), heavy(order["limits"])
+    if order["limits"]["memory_mib"] > 24576 and not has_score_lock(s, row["lock"]):
+        gaps.append("exclusive-short-requires-score-lock")
     if os.path.lexists(marker(order)):
         gaps.append("job-already-started")
     if meminfo()["SwapFree"] < SWAP_FREE:
@@ -404,6 +412,7 @@ def once(order):
 def attempt(order, ctx, asked):
     s = validate(order)
     book = tools(s)["lock"]
+    need(order["limits"]["memory_mib"] <= 24576 or has_score_lock(s, book), "exclusive-short-requires-score-lock")
     try:
         held = take_lock(book, LOCK_WAIT) if book else os.open("/dev/null", os.O_RDONLY | os.O_CLOEXEC)
     except BlockingIOError:
@@ -424,6 +433,8 @@ def started(order, s, ctx, held, asked):
     need(not units(), "previous job unit is still present")
     seen = meminfo()
     need(seen["SwapFree"] >= SWAP_FREE and seen["MemAvailable"] - limits["memory_mib"] * MIB >= FLOOR, "memory-floor-40GiB or swap-free-1GiB")
+    if limits["memory_mib"] > 24576:
+        need(seen["MemAvailable"] >= 80 * GIB and seen["SwapFree"] >= 3 * GIB, "memory-before-80GiB or swap-free-3GiB")
     need(not heavy(limits), "; ".join(heavy(limits)))
     ready = time.time()
     seconds = min(limits["seconds"], int(ctx.not_after - ready))

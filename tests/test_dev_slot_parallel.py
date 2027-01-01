@@ -1179,6 +1179,84 @@ class SharedCapacity(unittest.TestCase):
             self.mem = 63*self.G
             self.assertIn("memory-floor-40GiB", arm(picked))
 
+    def test_closing_registration_holds_peak_memory_and_cores_across_short_long_and_survey(self):
+        import bookings, long_resources, original_entrance, site_runner
+        commitments = self.root / "commitments"
+        cgroup = self.root / "cgroup"
+        commitments.mkdir()
+        (commitments / ".admission.lock").touch(mode=0o600)
+        unit = cgroup / "user/closing.service"
+        unit.mkdir(parents=True)
+        (unit / "memory.stat").write_text(f"anon {4 * self.G}\nshmem 0\nkernel 0\nslab_reclaimable 0\n")
+        (unit / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+        info = unit.stat()
+        reg = commitments / "a.json"
+        reg.write_text(json.dumps(dict(
+            phase="running", lanes=1, reserved_gib=10, reserved_bytes=10 * self.G, disk_mib=1024,
+            cpus="5,17", assigned_cpus=[5], excluded_siblings=[17],
+            control_group="/user/closing.service", cgroup_dev=info.st_dev, cgroup_inode=info.st_ino,
+        )))
+        reg.chmod(0o600)
+        with patch.multiple(original_entrance, CGROUPS=cgroup), \
+                patch.multiple(bookings, COMMITMENTS=commitments, WRITTEN=self.root / "jobs-bookings.json", UID=os.getuid()):
+            total, _, remarks, closing = bookings.collect(self.now)
+            self.assertEqual((total["memory"], total["disk"], sorted(closing)), (10 * self.G, 1024 << 20, ["a"]))
+            self.assertIn("等销账：a", remarks[0])
+            self.booking.update(unrealized_memory=total["memory"], unrealized_root=total["disk"],
+                                unrealized_data=0, unrealized_cores=1)
+            # 57 GiB available - 10 GiB closing peak - 8 GiB request leaves 39 GiB < 40 GiB floor
+            # (deducting residual 4 GiB anon would falsely leave 43 GiB >= 40 GiB).
+            self.mem = 57 * self.G
+            short = self.short()
+            self.assertIn("memory-floor-40GiB", short["gaps"])
+            with site_pool.transaction():
+                (self.root / self.order["run"]).mkdir(mode=0o700, exist_ok=True)
+                reserve = dict(cores=[1, 3], protected_threads=[], exclusive_scope="cores",
+                               root_mib=256, peer_clearance=self.booking["peer_clearance"])
+                verified = self.order, {}, {"reservation_sha256": "a" * 64, "return_by": self.now + 400}, self.scope["contract"]
+                with patch.multiple(long_resources, WORK=self.root, proof=lambda _: reserve,
+                                    sibling_set=self.siblings, booked=site_pool.booked):
+                    self.assertIn("memory-floor-40GiB", long_resources.assess(verified)["gaps"])
+            wf = SimpleNamespace(admit=lambda *_: [])
+            with patch.object(site_runner, "live_ep", return_value="test"):
+                self.assertIn("memory-floor-40GiB", site_runner.admitted(self.order, {"backend": "bwrap"}, False, wf, [], self.scope, [])["gaps"])
+            # When unit dir disappears and only 3 idle cores remain [1, 3, 5], unrealized_cores=1 blocks 3-cpu long survey.
+            shutil.rmtree(unit)
+            self.mem = 96 * self.G
+            self.busy = set(range(12)) - {1, 3, 5}
+            with self.assertRaises(ValueError):
+                self.long_survey(3)
+            # Releasing registration restores full capacity for short, long, and survey.
+            reg.unlink()
+            total, _, _, closing = bookings.collect(self.now)
+            self.assertEqual((total["memory"], closing), (0, {}))
+            self.booking.update(unrealized_memory=0, unrealized_root=0, unrealized_data=0, unrealized_cores=0)
+            self.assertEqual(len(self.long_survey(3)), 3)
+            self.busy = set()
+            self.mem = 57 * self.G
+            self.assertEqual(self.short()["gaps"], [])
+            # Verify site_pool.long_fit directly when a seat coexists with a closing registration.
+            unit.mkdir(parents=True)
+            (unit / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+            info = unit.stat()
+            reg.write_text(json.dumps(dict(
+                phase="running", lanes=1, reserved_gib=10, reserved_bytes=10 * self.G, disk_mib=1024,
+                cpus="5,17", assigned_cpus=[5], excluded_siblings=[17],
+                control_group="/user/closing.service", cgroup_dev=info.st_dev, cgroup_inode=info.st_ino,
+            )))
+            reg.chmod(0o600)
+            total, _, _, _ = bookings.collect(self.now)
+            self.booking.update(unrealized_memory=total["memory"], unrealized_root=total["disk"], unrealized_cores=1)
+            self.mem = 96 * self.G
+            self.seat()
+            # 70 GiB - 16 GiB seat - 10 GiB closing - 8 GiB long = 36 GiB < 40 GiB (deducting 4 GiB anon would leave 40 GiB).
+            self.mem = 70 * self.G
+            with site_pool.transaction():
+                facts, state, others = site_pool.long_sample(verified, reserve, self.root, "arm", "submit@submit#12.0#101")
+                long_view = site_pool.long_fit(verified, reserve, self.booking, facts, self.root, "arm",
+                                               "submit@submit#12.0#101", [], {"gaps": []}, sample=(state, others))
+                self.assertIn("memory-floor-40GiB", long_view["gaps"])
+
     def test_long_resources_fit_the_last_four_cores_beside_seat_and_short(self):
         """只验 NODEB 现场资源门。短票在跑时，Mac 照旧让新长票等待。"""
         import long_resources

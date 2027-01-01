@@ -45,7 +45,7 @@ def verify_boundary(demand, owner, outside, cpus):
            "mutable image or unexpected read-only work mount")
     disk = demand["disk_mib"] * MIB
     reject(resource.getrlimit(resource.RLIMIT_FSIZE) == (disk, disk), "single-file write boundary")
-    reject(not Path("/run/user/1010/docker.sock").exists() and not Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@").exists(),
+    reject(not Path("/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock").exists() and not Path("@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@").exists(),
            "operator control paths are visible")
     return {**actual, "single_file_bytes": disk, "uid": owner, "no_network": True}
 

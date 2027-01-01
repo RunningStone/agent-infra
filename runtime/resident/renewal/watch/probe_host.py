@@ -11,11 +11,11 @@ import time
 GEN="@@GENERATION@@"
 GIB=1024**3
 SITES={
-    "mac":dict(uid=501, docker="/usr/bin/docker", socket="/run/docker.sock",
+    "mac":dict(uid=int("@@MAC_OPERATOR_UID@@"), docker="/usr/bin/docker", socket="/run/docker.sock",
          state="@@GUEST_HOME@@/@@GUEST_STATE_DOTDIR@@/state", empty="docker-empty", stop="@@GUEST_HOME@@/@@GUEST_STATE_DOTDIR@@/state/STOP",
          ep="stock-ep", worker="stock-runtime", hostname="@@LOCAL_MACHINE@@",
          quota={"stock-ep":(100000000,256,96),"stock-runtime":(450000000,512,96)}),
-    "nodeb":dict(uid=1010,docker="@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@",socket="/run/user/1010/docker.sock",
+    "nodeb":dict(uid=int("@@REMOTE_OPERATOR_UID@@"),docker="@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@",socket="/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock",
          state="@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb",empty="empty-docker-config",
          stop="@@NODEB_HOME@@/@@RESIDENT_DOTDIR@@/@@GENERATION@@/nodeb/STOP",
          ep="nodeb-ep",worker="nodeb-publication-runtime",hostname="@@REMOTE_MACHINE@@",

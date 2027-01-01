@@ -22,7 +22,7 @@ from publication_source import payload
 HOME = Path("@@NODEB_HOME@@")
 GEN = "@@GENERATION@@"
 ROOT = HOME / "@@RESIDENT_DOTDIR@@" / GEN / "nodeb"
-UID, GID = 1010, 1011
+UID, GID = int("@@REMOTE_OPERATOR_UID@@"), int("@@REMOTE_OPERATOR_GID@@")
 TEMPLATE = "@@REMOTE_TEMPLATE@@"
 MARKER = b"@@REMOTE_TEMPLATE@@\n"
 MACHINE = "@@REMOTE_MACHINE@@"
@@ -31,7 +31,7 @@ SUBJECT = "@@REMOTE_EP_IDENTITY@@@compute.internal"
 IMAGE = "sha256:dcbe5a91abc1d2991d267026eb83a1ac65c7fa081d1633759cacf4818ba9e2d9"
 TAG = "htcondor/execute:26.0.3-el9-amd64-51f98f8d3e78"
 DOCKER = HOME / "@@REMOTE_ROOTLESS_DOCKER_REL@@"
-SOCKET = "/run/user/1010/docker.sock"
+SOCKET = "/run/user/@@REMOTE_OPERATOR_UID@@/docker.sock"
 WORKER = "@@PIN_NODEB_WORKER@@"
 RESULT_LIMIT = 16384
 STOP = False

@@ -18,7 +18,7 @@ DOCKER_MAC = ["@@DOCKER_BIN@@", "--config",
               "--host", "unix://@@MAC_HOME@@/.colima/default/docker.sock"]
 DOCKER_NODEB = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin",
                "@@NODEB_HOME@@/@@REMOTE_ROOTLESS_DOCKER_REL@@",
-               "--config", "/nonexistent/@@CERT_PREFIX@@-config", "--host", "unix:///run/user/1010/docker.sock"]
+               "--config", "/nonexistent/@@CERT_PREFIX@@-config", "--host", "unix:///run/user/@@REMOTE_OPERATOR_UID@@/docker.sock"]
 CM_IMAGE = "htcondor/cm:26.0.3-el9@sha256:631785feff70682b93ec70208d9f1872e67e7d3d77db80c726baeefe2d2cc33d"
 NODEB_IMAGE = "sha256:dcbe5a91abc1d2991d267026eb83a1ac65c7fa081d1633759cacf4818ba9e2d9"
 ID = re.compile(r"[0-9a-f]{64}")

@@ -1,4 +1,4 @@
-"""试跑里执行的探针。文件名像测试，钩子会认它。"""
+"""试跑里执行的探针，由冒烟脚本显式交给试跑器。"""
 import glob
 import json
 import multiprocessing

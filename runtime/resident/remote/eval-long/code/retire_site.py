@@ -55,7 +55,7 @@ def inspect(site, scope, transfers):
 def stopped(site, history, cgroup, transfers):
     """A collected transient unit is normal. Never turn a failed manager query into an empty result."""
     name=RUN+".service"
-    need(cgroup.endswith("/"+name) and cgroup.startswith("/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@/")
+    need(cgroup.endswith("/"+name) and cgroup.startswith("/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@/")
          and ".." not in Path(cgroup).parts and str(Path(cgroup))==cgroup, "wrong prior cgroup")
     def view():
         row=site.command([site.UNIT,"--user","list-units","--all","--plain","--no-pager",

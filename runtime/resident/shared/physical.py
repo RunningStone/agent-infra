@@ -34,8 +34,8 @@ ENTRY_FILES = {
 
 def private_directory(path):
     info = path.lstat()
-    need(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode) and info.st_uid == 1010
-         and info.st_gid == 1011 and stat.S_IMODE(info.st_mode) == 0o700, "private A2 directory: " + path.name)
+    need(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode) and info.st_uid == int("@@REMOTE_OPERATOR_UID@@")
+         and info.st_gid == int("@@REMOTE_OPERATOR_GID@@") and stat.S_IMODE(info.st_mode) == 0o700, "private A2 directory: " + path.name)
 
 
 def tree_digest(root):
@@ -53,7 +53,7 @@ def inputs(run):
     need({item.name for item in ENTRY.iterdir()} == set(ENTRY_FILES), "exact three A2 entry files")
     for name, (digest, mode) in ENTRY_FILES.items():
         info = (ENTRY/name).lstat()
-        need(stat.S_ISREG(info.st_mode) and info.st_uid == 1010 and info.st_nlink == 1
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == int("@@REMOTE_OPERATOR_UID@@") and info.st_nlink == 1
              and stat.S_IMODE(info.st_mode) == mode
              and sha256((ENTRY/name).read_bytes()).hexdigest() == digest, "A2 entry file " + name)
     need(tree_digest(SOURCE) == (29, RF7), "RF-7 source tree")
@@ -248,7 +248,7 @@ def confirm(where, ticket):
     if gaps:
         return {"confirmed": False, "global_job_id": ticket.job, "gaps": gaps, "facts": facts}
     put(target, {"run_id": ticket.run, "global_job_id": ticket.job, "scope_sha256": ticket.binding_hash,
-                 "return_by": ticket.opens + RETURN_SECONDS, "uid_gid": "1010:1011", "cpus": 4,
+                 "return_by": ticket.opens + RETURN_SECONDS, "uid_gid": "@@REMOTE_OPERATOR_UID@@:@@REMOTE_OPERATOR_GID@@", "cpus": 4,
                  "memory_bytes": JOB, "swap_bytes": 0, "disk_soft_bytes": budget.SOFT,
                  "disk_budget_bytes": budget.HARD, "mounts_and_mpi_closed": True,
                  "isolation_readback_sha256": proof, "inputs": staged, "facts": facts, "write_domain": domain,

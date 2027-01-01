@@ -9,6 +9,7 @@
 哪一步不成就照原样退回并放开。断在半路，同一条命令可以再跑。末行说清做好没有，退出 0 才是。"""
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,9 @@ import sys
 import tempfile
 import time
 
-from integration import cutover_checks as checks, hotfix_far, hotfix_files as files, resident, sites
+from integration import cutover_checks as checks, hotfix_far, hotfix_files as files, resident, sites, short_hold
 from integration.hotfix_files import need, steps
-from integration.render import ROOT, Refuse, SiteSource, verify_engine_lock
+from integration.render import ROOT, Refuse, SiteSource, verify_engine_lock, read_env
 
 # What has to be done around each folder. PLAIN_FILES lists programs and data used on demand.
 QUEUE = "队列"            # the unified supervisor and the development driver load these at their start
@@ -39,7 +40,7 @@ PLAIN = None              # started anew each time, nothing to stop
 
 
 def configure(site):
-    global SERVICES, PLAIN_FILES
+    global SERVICES, PLAIN_FILES, SCORE_WORKFLOW, SHORT_RELEASE
     local, remote = site.hosts
     defaults = {
         local: {"supervisor": QUEUE, "dev-slot-home": QUEUE, "dev-seat-mac": QUEUE, "eval": QUEUE,
@@ -61,7 +62,21 @@ def configure(site):
              if (site.path / "dev-slot" / key.removeprefix("dev-slot-") / name).is_file()}
     PLAIN_FILES = site.manifest.get("hotfix_plain_files", {local: extra, remote: {f"jobs-{remote}/setup.py"}})
 
+    SCORE_WORKFLOW = f"{remote}/{remote}-eval/code/workflows/{site.values.get('EXTERNAL_SCORER_STEM', 'peer-scorer')}.py"
+    release = site.values.get("RELEASE_PLACE", "short-release")
+    SHORT_RELEASE = {
+        "mac": {f"{release}/SHA256SUMS", f"{release}/release/entry.py", f"{release}/release/native.py", f"{release}/release/order_model.py",
+                "eval-limit/SHA256SUMS", "eval-limit/reference/release.sha256", "eval-limit/src/adapter.py",
+                "eval-limit/src/bind.py", "eval-limit/src/short_policy.py"},
+        remote: {f"{remote}/{remote}-eval/payload-code/order_model.py", f"jobs-{remote}/catalog.json", f"jobs-{remote}/spec.py",
+                 f"jobs-{remote}/pins.json", "jobs-short/catalog.json", "jobs-short/spec.py",
+                 "jobs-long/catalog.json", "jobs-long/spec.py",
+                 f"{remote}/eval-long/workflows/declared-command/launch.py", f"{remote}/eval-long/workflows/declared-command/verify.py"},
+    }
 
+
+SHORT_POLICY = "supervisor/long_short/short_policy.py"
+SHORT_UPGRADE = ("v2.3.3", "v2.3.4")
 configure(sites.current)
 WHOLE = {"supervisor/supervisor.py": "续期程序的登记里有它的摘要", "monitor07/prometheus.yml": "要整份重读采集目标",
          "renewal/long_notices.py": "在续期程序的整树封签里", "renewal/peers.py": "在续期程序的整树封签里"}
@@ -139,6 +154,9 @@ def kind(host, name):
 def compare(old, new):
     """{host: rows} of every target that the two tags fill differently."""
     was, now = ({(row["host"], row["target"]): row for row in index["files"]} for index in (old, new))
+    duration = next((key for key, row in now.items() if key[0] == "mac" and row["place"] + "/" + row["path"] == SHORT_POLICY), None)
+    short_upgrade = ((old.get("tag"), new.get("tag")) == SHORT_UPGRADE
+                     and duration in was and was[duration]["sha256"] != now[duration]["sha256"])
     rows, refused = {host: [] for host in sites.current.hosts}, []
     for key in sorted({*was, *now}):
         a, b = was.get(key), now.get(key)
@@ -147,6 +165,8 @@ def compare(old, new):
         row = b or a
         name = row["place"] + "/" + row["path"]
         known, service = kind(key[0], name)
+        if short_upgrade and a and b and name in SHORT_RELEASE[key[0]]:
+            known, service = True, QUEUE if key[0] == "mac" else SITE
         if not known:
             refused.append(f"{key[0]} {name}" + (f"（{WHOLE[name]}）" if name in WHOLE else ""))
         rows[key[0]].append({"name": name, "service": service, "target": key[1], "old": a and a["sha256"], "old_mode": a and a["mode"],
@@ -157,7 +177,7 @@ def compare(old, new):
     return rows
 
 
-def write_half(out, host, rows, new_out, old, new):
+def write_half(out, host, rows, new_out, old, new, old_engine=None):
     folder = out / host
     (folder / "files").mkdir(parents=True)
     for number, row in enumerate(rows):
@@ -167,11 +187,29 @@ def write_half(out, host, rows, new_out, old, new):
     table = {"schema": "agent-infra.hotfix/1", "host": host, "from": old, "to": new["tag"], "commit": new["commit"],
              "services": sorted({row["service"] for row in rows if row["service"]}), "rows": rows}
     if new.get("ops_tag"):
-        table.update(to=new["ops_tag"], engine_tag=new["tag"], ops_commit=new["ops_commit"])
+        table.update(to=new["ops_tag"], from_engine=old_engine, engine_tag=new["tag"], ops_commit=new["ops_commit"])
     (folder / "table.json").write_text(json.dumps(table, ensure_ascii=False, indent=1) + "\n")
     for row in rows:
         if row["new"] is not None:
             files.payload(folder, row)
+
+
+def check_base(source, private, renewal, old, new, *site_args):
+    args = ("check", *site_args, "--private", private, "--against", "release", "--place", f"renewal={renewal}")
+    if (old["tag"], new["tag"]) != SHORT_UPGRADE:
+        module(source, "resident", *args)
+        return
+
+    report = json.loads(module(source, "resident", *args, "--json", codes=(0, 1)))
+    score = next(row for row in old["files"] if row["host"] == sites.current.remote and row["place"] + "/" + row["path"] == SCORE_WORKFLOW)
+    # The scoring release owns this file. This exception is only for a content change at that target.
+    own = re.escape(f"{sites.current.remote} {score['target']}：内容不同，线上 ")
+    own += r"sha256:[0-9a-f]{64}" + re.escape(f"，应为 {score['sha256']}")
+    differences = [line for key in ("缺少", "多出", "读不到") for line in report[key]]
+    differences += [line for line in report["不同"] if not re.fullmatch(own, line)]
+    need(not differences, "基线文件有差异：\n  " + "\n  ".join(differences))
+    if report["不同"]:
+        steps("评分票册", "沿用当前评分模块，由评分票册单独管理")
 
 
 def prepare(options):
@@ -190,17 +228,25 @@ def prepare(options):
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="hotfix-") as scratch:
         scratch = Path(scratch).resolve()
-        source, _, old, old_args = tree(options.old, options.private, renewal, scratch / "before", ops_tag=options.ops_from)
-        _, new_out, new, _ = tree(tag, options.private, renewal, scratch / "after", ops_tag=current_ops)
+        private = options.private
+        reruns = sites.current.values.get("SCORE_RERUNS_KEY", "SCORE_RERUNS_SHA")
+        if (tag == SHORT_UPGRADE[1] and options.old in (None, SHORT_UPGRADE[0])
+                and sites.current.values.get("DEFAULT_SCORE_RERUNS") and not read_env(private).get(reruns)):
+            # v2.3.3 needs the explicit digest even when v2.3.4 can resolve the default.
+            private = scratch / "resolved-private.env"
+            raw = "".join(f"{key}={value}\n" for key, value in resident.private_values(options.private).items()).encode()
+            files.put(private, raw, "0600")
+        source, _, old, old_args = tree(options.old, private, renewal, scratch / "before", ops_tag=options.ops_from)
+        _, new_out, new, _ = tree(tag, private, renewal, scratch / "after", ops_tag=current_ops)
         prior = options.ops_from or options.old
         need((new["commit"], new["tag"], old.get("ops_tag") or old["tag"]) == (commit, tag, prior), "生成的不是这两个标签")
         need(not options.old or options.old == old["tag"], "--from 和旧站点 ENGINE_TAG 不符")
         rows = compare(old, new)
-        module(source, "resident", "check", *old_args, "--private", options.private, "--against", "release", "--place", f"renewal={renewal}")
-        steps("线上", f"两端和 {prior} 逐个文件一致")
+        check_base(source, private, renewal, old, new, *old_args)
+        steps("线上", f"两端通过 {prior} 基线核对")
         options.out.mkdir(parents=True)
         for host, some in rows.items():
-            write_half(options.out, host, some, new_out, prior, new)
+            write_half(options.out, host, some, new_out, prior, new, old["tag"])
         remote = sites.current.remote
         folder = options.out / remote
         for name, legacy, target in (("hotfix/remote_apply.py", f"hotfix/{remote}.py", hotfix_far.script_name()),
@@ -291,7 +337,13 @@ def quiet(live, supervised=True):
     """No job, ticket or seat anywhere in the unified entry, and no renewal near. Read-only, both machines."""
     unfenced(live)
     checks.quiet_extended(live)
-    epoch = checks.wait_read(live, 60, lambda: None, lambda: checks.idle(live, False, 3, require_processes=supervised))["epoch"]
+    policy = {}
+    if changes_short_hold(live):
+        policy = {"hold": (checks.HOLD, short_hold.EXPANDED)}
+    elif tuple(map(int, live.table.get("from_engine", live.table["from"])[1:].split("."))) >= tuple(map(int, SHORT_UPGRADE[1][1:].split("."))):
+        policy = {"hold": (short_hold.EXPANDED,)}
+    epoch = checks.wait_read(live, 60, lambda: None,
+                             lambda: checks.idle(live, False, 3, require_processes=supervised, **policy))["epoch"]
     checks.available(live, epoch, SPARE)
     due = checks.next_attempt(epoch, time.time())
     steps("作业", "两端都空，开发位没开；下次续期 " + time.strftime("%m-%d %H:%M:%S UTC", time.gmtime(due)))
@@ -363,6 +415,7 @@ def ready(live):
     if live.holds:
         running(live)
         quiet(live)
+        submit_hold(live, "check-old")
 
 
 def reload_monitor(live, rules):
@@ -408,6 +461,65 @@ def worker(live, verb):
     need(done.returncode == 0, f"通用提交的后台 {verb} 没成：" + (done.stderr + done.stdout).decode(errors="replace").strip()[-300:])
 
 
+def changes_short_hold(live):
+    return ((live.table.get("from_engine", live.table["from"]), live.table.get("engine_tag", live.table["to"])) == SHORT_UPGRADE
+            and any(row["name"] == SHORT_POLICY for row in live.table["rows"]))
+
+
+def submit_hold(live, verb):
+    if not changes_short_hold(live):
+        return
+    with checks.locks(live, queue=True):
+        checks.invoke(["/usr/bin/python3", "-IBS", str(ROOT / "integration/short_hold.py"), str(live.admin), verb, str(sites.current.path)],
+                      live.remaining(60), what="短票 HOLD")
+
+
+@contextlib.contextmanager
+def generic_lock(live, name):
+    if not changes_short_hold(live):
+        yield
+        return
+    path = live.roots["mac"] / "jobs" / name
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + 30
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                need(time.monotonic() < end, f"通用提交的 {name} 还占着")
+                time.sleep(.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+def rollback_waiting(live):
+    if not changes_short_hold(live):
+        return
+    home = live.roots["mac"] / "jobs"
+    incompatible = []
+    partial = []
+    for path in sorted((home / "keys").glob("*.json")):
+        entry = checks.read(path)
+        if (entry["site"], entry["lane"]) == (sites.current.remote.upper(), "short") and not (home / "runs" / entry["run"] / "job.json").exists():
+            partial.append(entry["run"])
+    need(not partial, "这些短票已登记业务键，规格还没保存，先用新版按原规格再交一次：" + "、".join(partial))
+    for path in sorted((home / "runs").glob("*/job.json")):
+        job = checks.read(path)
+        if (job["site"], job["lane"]) != (sites.current.remote.upper(), "short"):
+            continue
+        state = path.with_name("state.json")
+        if os.path.lexists(state) and checks.read(state)["state"] in ("returned", "failed", "cancelled", "withdrawn"):
+            continue
+        limits = json.loads(job["spec"])["resources"]
+        seconds = limits["seconds"] if "seconds" in limits else limits["minutes"] * 60
+        if limits["memory_mib"] > 24576 or limits["disk_mib"] > 4096 or seconds > 1040:
+            incompatible.append(path.parent.name)
+    need(not incompatible, "这些排队短票超出旧版上限，先用新版完成或取消：" + "、".join(incompatible))
+
+
 def running(live):
     """All three that begin jobs are there, so that starting all three again is leaving it as it was."""
     worker(live, "worker-check")
@@ -424,6 +536,10 @@ def stop(live):
 
 def start(live):
     """The other way round. What is up already stays up."""
+    if changes_short_hold(live):
+        submit_hold(live, "check-new" if version(live) == live.table["to"] else "check-old")
+    if files.job_policy_changed(live.table, mac=True):
+        files.job_policy(live.roots["mac"], "policy-check")
     service(live, "on", SUPERVISOR)
     if not loaded(live):
         driver(live, "start")
@@ -470,12 +586,13 @@ class Clock:
         self.last = now
 
 
-def hold(live, forward, backward):
+def hold(live, forward, backward, preflight=lambda: None):
     """While nothing on this Mac can begin a job: forward. If it fails, or takes too long, or the remote host is lost: backward. Everything starts again either way.
     That it is stopped is written in the backup, so that the same command finds it after a crash."""
     note = live.store / HELD
     crashed = os.path.lexists(note)
-    with checks.locks(live, queue=False), signals():
+    with generic_lock(live, "submit.lock"), checks.locks(live, queue=False), signals():
+        preflight()
         if not crashed:
             quiet(live)
         clock, live.touched = Clock(), crashed
@@ -485,9 +602,11 @@ def hold(live, forward, backward):
             stop(live)
             steps("停住", f"通用提交的后台、开发位驱动、统一监督器都停了，接单入口锁着。最多 {LIMIT // 60} 分钟")
             clock.lap("停住")
-            quiet(live, supervised=False)
-            clock.lap("再核一遍没有作业")
-            forward(clock, live.deadline)
+            with generic_lock(live, "worker.lock"):
+                preflight()
+                quiet(live, supervised=False)
+                clock.lap("再核一遍没有作业")
+                forward(clock, live.deadline)
             need(time.time() < live.deadline, "太久了，留给退回的时间不够")
             start(live)
         except BaseException as error:
@@ -498,10 +617,13 @@ def hold(live, forward, backward):
             try:
                 if live.touched:
                     stop(live)
-                    backward(clock, clock.begin + LIMIT - LAST)
+                    with generic_lock(live, "worker.lock"):
+                        backward(clock, clock.begin + LIMIT - LAST)
             except Exception as second:
                 steps("退回时", f"{second}")
                 live.left.append(str(second))
+                if changes_short_hold(live):
+                    raise files.Refused("两端策略尚未读回同一版本，收单继续暂停") from second
             need(version(live), "Mac 上的文件有新有旧，不能放开")
             start(live)
             note.unlink(missing_ok=True)
@@ -546,14 +668,20 @@ def settle(live):
 def replaced(live, approved_at=None):
     live.touched = True
     approval(live, approved_at)
-    files.place(live.folder)
+    files.place(live.folder, live.store)
+    if files.job_policy_changed(live.table, mac=True):
+        files.job_policy(live.roots["mac"], "policy-check")
+    submit_hold(live, "new")
     steps("换文件", f"Mac {len(live.table['rows'])} 个已换，读回一致")
     together(live)
 
 
 def restored(live):
     live.touched = True
+    submit_hold(live, "old")
     files.restore(live.folder, live.store)
+    if files.job_policy_changed(live.table, mac=True):
+        files.job_policy(live.roots["mac"], "policy-check")
     steps("换文件", "Mac 已放回，读回一致")
 
 
@@ -579,6 +707,9 @@ def apply(live, approved_at=None, go=None):
     crashed = os.path.lexists(live.store / HELD)
     if again and not crashed and version(live) == live.table["to"] and (not live.far.rows or live.far.installed()):
         live.done = True
+        submit_hold(live, "check-new")
+        if files.job_policy_changed(live.table, mac=True):
+            files.job_policy(live.roots["mac"], "policy-check")
         steps("文件", "两端早就装好了，只再核一遍")
         together(live)
         good = not live.far.rows or strict(live)
@@ -590,6 +721,8 @@ def apply(live, approved_at=None, go=None):
         receipts_can(live, go or False)
         ready(live)
     if not again:
+        if files.job_policy_changed(live.table, mac=True):
+            files.job_policy(live.roots["mac"], "policy-check")
         files.backup(live.folder, live.store)
         steps("备份", str(live.store))
     if not live.holds:
@@ -676,7 +809,7 @@ def back(live):
                 far(live, clock, "apply", until)
             replaced(live)
         try:
-            hold(live, forward, backward)
+            hold(live, forward, backward, lambda: rollback_waiting(live))
         except Exception:
             if live.touched:
                 after_failure(live)

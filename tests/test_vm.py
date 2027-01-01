@@ -25,11 +25,14 @@ case "$tool $1" in
   "colima start") mkdir -p "$HOME/.colima/infra-accept"
     printf 'mounts:\n  - location: %%s\n    writable: true\n' "$BOX" > "$HOME/.colima/infra-accept/colima.yaml"
     [ ! -e "$STATE/then" ] || . "$STATE/then";;
+  "colima ssh") [ "$*" = 'ssh -p infra-accept -- timeout 15 getent ahosts registry-1.docker.io' ];;
   "colima stop") ;;
   "memory_pressure -Q") echo "System-wide memory free percentage: $(cat "$STATE/free")%%";;
   "sysctl -n") echo "{ 1.00 $(cat "$STATE/load") 3.00 }";;
   "lsof "*) for word; do case $word in -iTCP:*) grep "^${word#-iTCP:} " "$STATE/ports" | cut -d' ' -f2;; esac; done | grep .;;
   "ps "*) for pid; do :; done; grep "^$pid " "$STATE/processes" | cut -d' ' -f2- | grep .;;
+  "id -un") echo fixture;;
+  "launchctl list") cat "$STATE/agents";;
   "date "*) echo 20900101T000000Z;;
 esac
 '''
@@ -45,7 +48,7 @@ class VmTest(unittest.TestCase):
             path.mkdir(parents=True)
         for name in (".docker/config.json", ".ssh/config", ".colima/ssh_config"):
             (self.user / name).write_text(name, encoding="utf-8")
-        for name in ("docker", "colima", "memory_pressure", "sysctl", "lsof", "ps", "date"):
+        for name in ("docker", "colima", "memory_pressure", "sysctl", "lsof", "ps", "id", "launchctl", "date"):
             (tools / name).write_text(TOOL % self.state, encoding="utf-8")
             (tools / name).chmod(0o755)
         # 精简 Linux 根目录可能没有 /etc/alternatives，直接用已安装的 awk 实现。
@@ -55,7 +58,7 @@ class VmTest(unittest.TestCase):
             if awk:
                 (tools / "awk").symlink_to(awk)
         self.ours = [f"/live-{number} {number:064x} 2090-01-01T00:00:00Z 0 running" for number in range(12)]
-        self.put(**{"live.id": "ID-A\n", "test.id": "ID-B\n", "context": "default\n", "profile": "", "free": "57", "load": "4.69", "ports": "", "processes": "",
+        self.put(**{"live.id": "ID-A\n", "test.id": "ID-B\n", "context": "default\n", "profile": "", "free": "57", "load": "4.69", "ports": "", "processes": "", "agents": "",
                     "ours": self.ours, "all": self.everything()})
         self.box = self.user / "agent-infra-accept"
         self.env = {"HOME": str(self.user), "PATH": path, "LC_ALL": "en_US.UTF-8", "BOX": str(self.box), "AGENT_INFRA_HOME": str(self.box / "first"),
@@ -111,6 +114,9 @@ class VmTest(unittest.TestCase):
         start = next(line for line in self.log().splitlines() if "colima start" in line)
         self.assertIn(f"infra-accept --cpu 4 --memory 6 --disk 40 --mount {self.box}:w --activate=false --ssh-config=false", start)
         self.assertLess(self.log().index("live docker inspect"), self.log().index("colima start"), "先记下线上，再开虚拟机")
+        dns = self.log().index("colima ssh -p infra-accept -- timeout 15 getent ahosts registry-1.docker.io")
+        self.assertLess(self.log().index("colima start"), dns)
+        self.assertLess(dns, self.log().index("test docker info"), "检查域名以后才登记")
 
     def test_its_own_ssh_entry_is_not_a_change(self):
         """colima 开一台就在 ssh_config 里加一段，--ssh-config=false 也关不掉。2026-12-29 第一次试装就停在这里。"""
@@ -214,6 +220,30 @@ class VmTest(unittest.TestCase):
                 self.put(then=then)
                 self.stopped("报告值守", started=True)
 
+    def test_only_the_registered_tailscale_relay_is_allowed(self):
+        ssh = f"41 ssh: {self.user}/.colima/_lima/colima/ssh.sock [mux]"
+        relay = f"42 python3 -IBS {self.user}/Library/Application Support/Fixture/state/access/tailscale_ops_relay.py"
+        label = "local.fixture.tailscale-ops-relay"
+        self.put(ports=["18760 41", "18760 42", "18761 42"])
+        for agents, command in (([f"43 0 {label}"], relay), ([f"42 0 {label}.other"], relay),
+                                ([f"42 0 {label}"], relay + ".old")):
+            with self.subTest(agents=agents, command=command):
+                self.put(agents=agents, processes=[ssh, command])
+                self.stopped("18760 有线上以外的程序在用：42")
+        self.put(agents=[f"42 0 {label}"], processes=[ssh, relay])
+        done = self.vm("new")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(re.findall(r"(\d+) 线上的 Tailscale 转发也开着", done.stdout), ["18760", "18761"])
+
+    def test_dns_failure_stops_the_new_vm_without_registering(self):
+        (self.state / "fail-colima-ssh").touch()
+        output = self.stopped("测试虚拟机解析不了 registry-1.docker.io", started=True)
+        self.assertIn("线上没变", output)
+        log = self.log()
+        self.assertLess(log.index("colima ssh -p infra-accept"), log.index("colima stop infra-accept"))
+        self.assertNotIn("test docker info", log)
+        self.assertTrue((self.records() / "started-dns-stopped.core").is_file())
+
     def test_other_jobs_may_come_and_go(self):
         """别的作业的容器增减单独列出来，不算失败。"""
         self.put(then=f"printf '%s\\n' '{chr(10).join(self.everything('another-job'))}' > \"$STATE/all\"")
@@ -240,6 +270,7 @@ class VmTest(unittest.TestCase):
         done = self.vm("again", records)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("--activate=false --ssh-config=false", self.log())
+        self.assertIn("colima ssh -p infra-accept -- timeout 15 getent ahosts registry-1.docker.io", self.log())
         self.assertEqual(done.stdout.count("线上没变"), 2, "开之前和开之后都要比")
         self.put(log="", ours=[*self.ours[:-1], self.ours[-1].replace(" 0 ", " 5 ")])
         for path in (*records.glob("2*"), self.box / "engine.id"):
@@ -275,7 +306,8 @@ class VmTest(unittest.TestCase):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r'docker --host "\$live" (\w+)', text)), {"info", "ps", "inspect"})
         self.assertEqual(set(re.findall(r"\bdocker (?!--host)(\w+ \w+)", text)), {"context show"})
-        self.assertEqual(set(re.findall(r"^ *colima (\w+)|\(colima (\w+)", text, re.M)), {("start", ""), ("stop", ""), ("", "list")})
+        self.assertEqual(set(re.findall(r"^ *(?:if ! )?colima (\w+)|\(colima (\w+)", text, re.M)),
+                         {("start", ""), ("stop", ""), ("ssh", ""), ("", "list")})
 
 
 if __name__ == "__main__":

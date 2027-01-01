@@ -272,7 +272,7 @@ def dispatch(action,request):
 
 def main():
     need(len(sys.argv)==2 and sys.argv[1] in ACTIONS and os.getuid()==os.geteuid()==UID
-         and os.getegid()==1011 and sys.flags.isolated and sys.flags.no_site and
+         and os.getegid()==int("@@REMOTE_OPERATOR_GID@@") and sys.flags.isolated and sys.flags.no_site and
          sys.flags.dont_write_bytecode and HERE==BASE/"code","site operator only")
     raw=sys.stdin.buffer.read(16385)
     need(0<len(raw)<=16384,"input size")

@@ -1323,7 +1323,7 @@ class PartTest(unittest.TestCase):
         def says(code, out=b"", err=b""):
             self.tool.update(AGENT="x", subprocess=types.SimpleNamespace(PIPE=-1, DEVNULL=-3, run=lambda *a, **k: subprocess.CompletedProcess(a, code, out, err)))
             return self.tool["agent"]()
-        self.assertIsNone(says(113, err=b'Bad request.\nCould not find service "x" in domain for user gui: 501\n'))
+        self.assertIsNone(says(113, err=f'Bad request.\nCould not find service "x" in domain for user gui: {os.getuid()}\n'.encode()))
         for answer in ((1, b"", b"permission denied"), (113, b"", b""), (5, b"", b"Could not find service")):
             with self.assertRaises(ValueError):
                 says(*answer)

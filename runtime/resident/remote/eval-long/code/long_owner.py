@@ -214,7 +214,7 @@ def active(t,owner,verified):
     state_now=state(t)
     pid=owner["main_pid"]
     cg=Path(owner["resources"]["cgroup"])
-    need(str(cg).startswith("/sys/fs/cgroup/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@/") and
+    need(str(cg).startswith("/sys/fs/cgroup/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@/") and
          cg.name==unit(t) and cg.resolve()==cg,"invalid writer group")
     if state_now["MainPID"]!="0":
         need(matches(state_now,dict(InvocationID=owner["invocation_id"],MainPID=str(pid),Restart="no",
@@ -244,7 +244,7 @@ def active(t,owner,verified):
 def collect(t,inv=None):
     """Only release an already dead transient unit. Never stop a writer or a changed incarnation."""
     name=unit(t)
-    root=Path("/sys/fs/cgroup/user.slice/user-1010.slice/@@NODEB_USER_SERVICE@@")
+    root=Path("/sys/fs/cgroup/user.slice/user-@@REMOTE_OPERATOR_UID@@.slice/@@NODEB_USER_SERVICE@@")
     group=root/"app.slice"/name
     def view():
         return command([SYSTEM,"--user","list-units","--all","--plain","--no-pager","--no-legend","--",name]).strip()
@@ -281,6 +281,6 @@ def collect(t,inv=None):
 
 if __name__=="__main__":
     need(len(sys.argv)==3 and sys.argv[1]=="enter" and shaped(sys.argv[2],RUN)
-         and os.geteuid()==os.getuid()==UID and os.getegid()==1011 and sys.flags.isolated
+         and os.geteuid()==os.getuid()==UID and os.getegid()==int("@@REMOTE_OPERATOR_GID@@") and sys.flags.isolated
          and sys.flags.no_site and sys.flags.dont_write_bytecode and HERE==BASE/"code", "user unit only")
     sys.exit(run(sys.argv[2]))

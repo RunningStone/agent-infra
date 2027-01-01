@@ -142,3 +142,15 @@ groups:
         for: 5m
         labels: {severity: warning, node: node-b}
         annotations: {summary: "Remote node disk usage above 85%."}
+      - alert: NODEBBookingsClosingOverdue
+        expr: time() - ci_remote_bookings_closing_since_seconds > 1800
+        for: 0s
+        labels: {severity: warning, node: nodeb}
+        annotations:
+          summary: "NODEB original-entrance registration {{ $labels.registration }} has been closing for {{ $value | humanizeDuration }} (>30m); ask the original-entrance verifier to verify and release it."
+      - alert: NODEBDevSlotTestsBypassedTakt
+        expr: ci_remote_devslot_test_bypass_seconds > 0 and (time() - ci_remote_devslot_test_bypass_seconds >= -60) and (time() - ci_remote_devslot_test_bypass_seconds <= 3600)
+        for: 0s
+        labels: {severity: warning, node: nodeb}
+        annotations:
+          summary: "NODEB development seat closed with hook-reported test commands and zero takt submissions."

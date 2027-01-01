@@ -87,7 +87,7 @@ def inside():
 
 def run(go):
     need(LIVE or HERE.name == "code" and private(BASE), "the live code directory or a private scratch copy")
-    need(os.getuid() == 1010 and re.fullmatch("msg_[a-f0-9]{12}", go) and not TARGET.exists()
+    need(os.getuid() == int("@@REMOTE_OPERATOR_UID@@") and re.fullmatch("msg_[a-f0-9]{12}", go) and not TARGET.exists()
          and budget.unit_view(UNIT)["LoadState"] == "not-found", "one fresh approved readback")
     for path in (PROBE, STAGE, NAMESPACE, *([NAMESPACE/RECEIPT.name] if LIVE else []), RECEIPT):
         path.mkdir(mode=0o700)

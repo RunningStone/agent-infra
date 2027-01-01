@@ -156,6 +156,10 @@ def step(word, command):
     return f"python3 step.py {word} {SWITCH / 'agent/hook.py'} '{command}'\n"
 
 
+def probe(args):
+    return step("direct", '/usr/bin/python3 -IS "$DEVSLOT_RUN" python3 test_probe.py ' + args)
+
+
 def guard():
     if stopped:
         raise SystemExit("已停：" + stopped[0])
@@ -279,21 +283,21 @@ def same(platform):
           and clean(direct["err"]) == clean(hooked["err"]), dict(direct=direct, hooked=hooked))
     notes["submit_to_done_s"] = dict(direct=round(direct["seconds"], 3), takt=round(hooked["seconds"], 3))
     direct, hooked = (json.loads(row["out"]) for row in platform.rows(
-        platform.add(step("direct", "python3 test_probe.py view") + step("hook", "python3 test_probe.py view"))))
+        platform.add(step("direct", "python3 test_probe.py view") + probe("view"))))
     differ = {key: [direct[key], hooked[key]] for key in direct if direct[key] != hooked[key]}
     check("沙箱对照：挂载、用户、权限、命名空间、环境变量、限额逐项相同", not differ, differ or None)
     (WORK / "view.json").write_text(json.dumps(dict(direct=direct, takt=hooked), ensure_ascii=False, indent=1))
 
 
 def escapes(platform):
-    row = platform.rows(platform.add(step("hook", "python3 test_probe.py escape")))[0]
+    row = platform.rows(platform.add(probe("escape")))[0]
     found = json.loads(row["out"]) if row["out"] else {"没有输出": row["err"][-600:]}
     check("反向测试：连不到 Docker、D-Bus、systemd 和 takt，出不了自己的 cgroup", found and not any(found.values()),
           {key: value for key, value in found.items() if value} or f"{len(found)} 项都不通")
 
 
 def parallel(platform, slot):
-    names = [platform.add(step("hook", "python3 test_probe.py burn 14 6")) for _ in range(4)]
+    names = [platform.add(probe("burn 14 6")) for _ in range(4)]
     rows = [json.loads(platform.rows(name)[0]["out"]) for name in names]
     claimed = dict(platform.claims)
     first = min(platform.done[name]["at"] for name in names[:3])
@@ -306,12 +310,12 @@ def parallel(platform, slot):
 
 
 def memory(platform, slot):
-    big = platform.add(step("hook", "python3 test_probe.py grow 7000 3 5"))
-    calm = platform.add(step("hook", "python3 test_probe.py burn 10 1"))
+    big = platform.add(probe("grow 7000 3 5"))
+    calm = platform.add(probe("burn 10 1"))
     big, calm = platform.rows(big)[0], platform.rows(calm)[0]
     check("一条超过 6 GiB 只停它自己", big["code"] == 137 and "内存超过单条上限" in big["err"] and calm["code"] == 0,
           dict(big=[big["code"], big["err"][-200:]], calm=calm["code"]))
-    names = [platform.add(step("hook", "python3 test_probe.py grow 5200 8 12") + "echo @@$(wc -c < starts.txt)\n") for _ in range(3)]
+    names = [platform.add(probe("grow 5200 8 12") + "echo @@$(wc -c < starts.txt)\n") for _ in range(3)]
     rows = [platform.rows(name, 240) for name in names]
     codes = sorted(row["code"] for row, _ in rows)
     check("三条合起来超过总量时，至少一条跑完，被停的给 75 并写明，没有一条被重复执行",
@@ -359,7 +363,7 @@ def outer_layer(platform):
 
 
 def takt_down(platform, slot):
-    running = platform.add(step("hook", "python3 test_probe.py burn 8 1"))
+    running = platform.add(probe("burn 8 1"))
     slot.until(lambda now: now.get("running_commands") == 1, 30, "等试跑开始")
     (slot.group / "takt/cgroup.kill").write_text("1")
     row = platform.rows(running)[0]
@@ -377,7 +381,7 @@ def takt_down(platform, slot):
 
 
 def leftovers(platform, slot):
-    name = platform.add(step("hook", "python3 test_probe.py background") + "sleep 4; echo @@$(ls late.txt | wc -l)\n")
+    name = platform.add(probe("background") + "sleep 4; echo @@$(ls late.txt | wc -l)\n")
     row, late = platform.rows(name)
     check("测试留下的后台进程能写完结果，和原沙箱一样，并写明", row["code"] == 0 and late == 1 and "还有" in row["err"], row["err"][:200])
     check("步骤结束后，留下的后台进程没了，用量也结清了",
@@ -396,7 +400,7 @@ def gone(slot, code, receipt, expected):
 
 
 def drain(platform, slot):
-    running = platform.add(step("hook", "python3 test_probe.py burn 8 1"))
+    running = platform.add(probe("burn 8 1"))
     slot.until(lambda now: now.get("running_commands") == 1, 30, "等试跑开始")
     slot.write(state="DRAINING", reason="MEMORY", stop_at=time.time() + 60)
     asked = time.time()
@@ -431,7 +435,7 @@ def term(platform, hard=120):
     slot.until(lambda now: now.get("takt", {}).get("healthy") and now["accepting"], 40, "等第二次开位")
     notes["open_to_ready_s"] = round(time.time() - opened, 1)
     for _ in range(3):
-        platform.add(step("hook", "python3 test_probe.py burn 100 4"))
+        platform.add(probe("burn 100 4"))
     slot.until(lambda now: now.get("running_commands", 0) >= 2, 60, "等试跑开始")
     asked = time.time()
     subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", slot.unit], check=True)

@@ -1,8 +1,10 @@
 """Small idempotent actions for the common services. Run from the checked tag on Mac."""
 import argparse
+import ast
 import inspect
 import json
 import runpy
+import tempfile
 import textwrap
 import os
 from pathlib import Path
@@ -160,13 +162,20 @@ def manage_tls(host,verb):
 
 def tls_program():
     site = sites.current
-    route = runpy.run_path(str(site.program("resident/renewal/continuity/route-local.py")))
+    # Extract only the shared functions. Module initialization needs private home paths.
+    path = site.program("resident/renewal/continuity/route-local.py")
+    route = sites.runtime_source(path.read_text(), site.values)
+    tree = ast.parse(route)
+    host = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Host")
+    method = next(node for node in host.body if isinstance(node, ast.FunctionDef)
+                  and re.fullmatch("wait_.*_listener_address", node.name))
     parts = [site.text("recovery/reboot_host.py"), f"LOCAL={site.local!r}\nREMOTE={site.remote!r}"]
-    method = next(name for name in vars(route["Host"]) if re.fullmatch("wait_.*_listener_address", name))
-    for fn in (route["check"],route["command"],getattr(route["Host"], method),
-               exited,tls_ready,manage_tls):
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for node in (functions["check"], functions["command"], method):
+        parts.append(textwrap.dedent(ast.get_source_segment(route, node, padded=True)))
+    for fn in (exited, tls_ready, manage_tls):
         parts.append(textwrap.dedent(inspect.getsource(fn)))
-    parts.append(f"LISTENER_METHOD = {method!r}")
+    parts.append(f"LISTENER_METHOD = {method.name!r}")
     parts.append('if __name__ == "__main__": manage_tls(sys.argv[1],sys.argv[2])')
     return "\n".join(parts).encode()
 
@@ -189,11 +198,13 @@ def transport(verb, component, label, host, home, login, index=None, *, start_by
         raise ValueError("missing remote transaction index")
     if component=="broker":
         # Neither the renewal plist nor the directory it names is reliable mid-publication.
-        script=sites.current.program("identity/restart_broker.py")
-        ask=runpy.run_path(str(script))["ask"]
         lock=index if host==REMOTE else sites.current.data.get("broker_lock", "~/.agent-infra/guest/state/profile.json")
-        status=ask(host,look=verb not in ("off","on","restart"),stop=verb=="off",login=login,
-                   ensure=verb=="on",prefix=remote_lock(lock,start_by))
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("restart_broker.py", "broker_host.py"):
+                (Path(tmp) / name).write_text(sites.current.text("identity/" + name))
+            ask = runpy.run_path(str(Path(tmp) / "restart_broker.py"))["ask"]
+            status = ask(host, look=verb not in ("off", "on", "restart"), stop=verb=="off", login=login,
+                         ensure=verb=="on", prefix=remote_lock(lock, start_by))
         if verb in ("off","stopped"):
             if status["active"] or status["pid"]:
                 raise RuntimeError("broker still running")

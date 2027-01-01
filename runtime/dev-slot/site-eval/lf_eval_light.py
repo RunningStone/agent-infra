@@ -51,7 +51,7 @@ def read(path, uid):
             if type(j["run"]) is not str or type(j["threads"]) is not list or not all(type(n) is int for n in j["threads"]):
                 return None
         return x
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
@@ -114,6 +114,14 @@ class EvalLight:
 
     def apply_locked(self, phase, subject, revision, booking_sha256, allocation, peers, evidence):
         return True
+
+    def idle_for_exclusive(self):
+        """A readable empty list may age: under site.lock, the writer publishes a
+        reservation before committing it, and clears the list only after return.
+        The cgroup must also be empty, including while a box is being prepared."""
+        row = read(self.path, self.uid)
+        return (row is not None and row["at"] <= self.clock()
+                and row["jobs"] == [] and not alive(self.group))
 
 
 def install(dev_hooks, pool, site_pool):
